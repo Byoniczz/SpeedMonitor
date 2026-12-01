@@ -5,6 +5,7 @@ import { performance } from 'node:perf_hooks';
 import { db, getAllSettings } from '../db.js';
 import { broadcastEvent } from './sse.js';
 import { dispatchNotification } from './notifier.js';
+import { evaluateLineOutage } from './outageTracker.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -214,6 +215,7 @@ export async function checkMonitorNow(monitor) {
 
   const sample = db.prepare('SELECT * FROM monitor_samples WHERE id = ?').get(info.lastInsertRowid);
   broadcastEvent('monitor:sample', { monitorId: monitor.id, sample });
+  evaluateLineOutage();
 
   const prevStatus = lastMonitorStatus.get(monitor.id);
   lastMonitorStatus.set(monitor.id, status);

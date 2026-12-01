@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { ExternalLink, Star, Trash2, X } from 'lucide-react';
 import { api } from '../api';
 import type { FavoriteServer, SpeedtestResult } from '../types';
-import { EngineBadge } from './StatusBadge';
+import { EngineBadge, BufferbloatBadge } from './StatusBadge';
 
 interface ResultModalProps {
   resultId: number | null;
@@ -60,6 +60,7 @@ export function ResultModal({ resultId, favorites, onFavoritesChange, onClose, o
             <div className="flex items-center gap-2">
               <h3 className="text-lg font-semibold text-white">{labels.details}</h3>
               <EngineBadge engine={item.engine} />
+              <BufferbloatBadge grade={item.bufferbloat_grade} />
             </div>
             <p className="text-xs text-slate-400 mt-0.5">{new Date(item.created_at).toLocaleString()}</p>
           </div>
@@ -120,6 +121,14 @@ export function ResultModal({ resultId, favorites, onFavoritesChange, onClose, o
             <span className="text-slate-400">Interface</span>
             <span className="text-slate-200 font-mono">{item.interface_name || '—'}</span>
           </div>
+          {(item.download_latency_ms != null || item.upload_latency_ms != null) && (
+            <div className="flex justify-between gap-2">
+              <span className="text-slate-400">Loaded Latency (DL / UL)</span>
+              <span className="text-slate-200 font-mono">
+                {item.download_latency_ms ?? '—'} ms / {item.upload_latency_ms ?? '—'} ms
+              </span>
+            </div>
+          )}
         </div>
 
         {item.raw_json && (

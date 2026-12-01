@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { config } from '../config.js';
+import { computeBufferbloatGrade } from './bufferbloat.js';
 
 function toMbps(bandwidthBytesPerSec) {
   if (typeof bandwidthBytesPerSec !== 'number' || !Number.isFinite(bandwidthBytesPerSec)) return null;
@@ -104,14 +105,23 @@ export function runOoklaTest({ serverId } = {}, onProgress = () => {}) {
         return;
       }
 
+      const pingMs = typeof finalResult.ping?.latency === 'number' ? Number(finalResult.ping.latency.toFixed(2)) : null;
+      const dlLatRaw = finalResult.download?.latency?.iqm ?? finalResult.download?.latency?.mean;
+      const ulLatRaw = finalResult.upload?.latency?.iqm ?? finalResult.upload?.latency?.mean;
+      const dlLat = typeof dlLatRaw === 'number' ? Number(dlLatRaw.toFixed(2)) : null;
+      const ulLat = typeof ulLatRaw === 'number' ? Number(ulLatRaw.toFixed(2)) : null;
+
       resolve({
         engine: 'ookla',
         status: 'success',
         download_mbps: toMbps(finalResult.download?.bandwidth),
         upload_mbps: toMbps(finalResult.upload?.bandwidth),
-        ping_ms: typeof finalResult.ping?.latency === 'number' ? Number(finalResult.ping.latency.toFixed(2)) : null,
+        ping_ms: pingMs,
         jitter_ms: typeof finalResult.ping?.jitter === 'number' ? Number(finalResult.ping.jitter.toFixed(2)) : null,
         packet_loss: typeof finalResult.packetLoss === 'number' ? Number(finalResult.packetLoss.toFixed(2)) : 0,
+        download_latency_ms: dlLat,
+        upload_latency_ms: ulLat,
+        bufferbloat_grade: computeBufferbloatGrade(pingMs, dlLat, ulLat),
         download_bytes: finalResult.download?.bytes ?? null,
         upload_bytes: finalResult.upload?.bytes ?? null,
         duration_ms: Date.now() - startedAt,

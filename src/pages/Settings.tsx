@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Bell, CheckCircle2, Clock, Cpu, MapPin, Save, Search, Send, ShieldAlert, Star } from 'lucide-react';
+import { Bell, CheckCircle2, Clock, Cpu, Gauge, Home, Mail, MapPin, Save, Search, Send, ShieldAlert, Star } from 'lucide-react';
 import { api } from '../api';
 import type { AppSettings, Capabilities, EngineId, OoklaServer } from '../types';
 import type { Lang } from '../i18n';
@@ -24,6 +24,7 @@ export function Settings({
   const [savedFlag, setSavedFlag] = useState(false);
   const [saveError, setSaveError] = useState('');
   const [testNotifStatus, setTestNotifStatus] = useState<string>('');
+  const [briefingStatus, setBriefingStatus] = useState<string>('');
   const [logs, setLogs] = useState<Array<{ id: number; created_at: string; channel: string; event: string; status: string; error_message?: string }>>([]);
 
   useEffect(() => {
@@ -93,6 +94,18 @@ export function Settings({
       setTestNotifStatus('No notification channel configured');
     } else {
       setTestNotifStatus(res.results.map((r) => `${r.channel}: ${r.ok ? 'OK' : r.error}`).join(' · '));
+    }
+    api.getNotificationLogs().then((r) => setLogs(r.logs)).catch(() => {});
+  };
+
+  const handleTestBriefing = async () => {
+    setBriefingStatus('Sending...');
+    await api.updateSettings(settings);
+    const res = await api.testBriefing();
+    if (res.results.length === 0) {
+      setBriefingStatus('No notification channel configured');
+    } else {
+      setBriefingStatus(res.results.map((r) => `${r.channel}: ${r.ok ? 'OK' : r.error}`).join(' · '));
     }
     api.getNotificationLogs().then((r) => setLogs(r.logs)).catch(() => {});
   };
@@ -381,6 +394,115 @@ export function Settings({
         </div>
       </section>
 
+      {/* SLA Contract & Network Briefing */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        <section className="rounded-2xl border border-white/8 bg-slate-900/75 p-4 sm:p-5 space-y-4">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <Gauge className="w-4 h-4 text-emerald-400" />
+              <h2 className="text-base font-semibold text-white">
+                {lang === 'it' ? 'SLA Contratto ISP' : 'ISP Contract SLA'}
+              </h2>
+            </div>
+            <label className="inline-flex items-center gap-2 cursor-pointer text-xs text-slate-300">
+              <input
+                type="checkbox"
+                checked={settings.sla.enabled}
+                onChange={(e) => setSettings({ ...settings, sla: { ...settings.sla, enabled: e.target.checked } })}
+                className="accent-emerald-400 w-4 h-4"
+              />
+              {t.common.enabled}
+            </label>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">Download (Mbps)</label>
+              <input
+                type="number"
+                value={settings.sla.contractDownloadMbps}
+                onChange={(e) =>
+                  setSettings({ ...settings, sla: { ...settings.sla, contractDownloadMbps: Number(e.target.value) } })
+                }
+                className="w-full rounded-xl bg-slate-950 border border-white/10 px-3 py-2 text-sm text-white font-mono"
+              />
+            </div>
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">Upload (Mbps)</label>
+              <input
+                type="number"
+                value={settings.sla.contractUploadMbps}
+                onChange={(e) =>
+                  setSettings({ ...settings, sla: { ...settings.sla, contractUploadMbps: Number(e.target.value) } })
+                }
+                className="w-full rounded-xl bg-slate-950 border border-white/10 px-3 py-2 text-sm text-white font-mono"
+              />
+            </div>
+          </div>
+        </section>
+
+        <section className="rounded-2xl border border-white/8 bg-slate-900/75 p-4 sm:p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Mail className="w-4 h-4 text-sky-400" />
+              <h2 className="text-base font-semibold text-white">
+                {lang === 'it' ? 'Briefing Periodico Rete' : 'Scheduled Network Briefing'}
+              </h2>
+            </div>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={handleTestBriefing}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-white/10"
+              >
+                <Send className="w-3 h-3" />
+                {lang === 'it' ? 'Test Briefing' : 'Test Briefing'}
+              </button>
+              <label className="inline-flex items-center gap-2 cursor-pointer text-xs text-slate-300">
+                <input
+                  type="checkbox"
+                  checked={settings.briefing.enabled}
+                  onChange={(e) =>
+                    setSettings({ ...settings, briefing: { ...settings.briefing, enabled: e.target.checked } })
+                  }
+                  className="accent-sky-400 w-4 h-4"
+                />
+                {t.common.enabled}
+              </label>
+            </div>
+          </div>
+          {briefingStatus && <div className="text-xs text-cyan-300 font-mono">{briefingStatus}</div>}
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">{lang === 'it' ? 'Frequenza' : 'Frequency'}</label>
+              <select
+                value={settings.briefing.frequency}
+                onChange={(e) =>
+                  setSettings({
+                    ...settings,
+                    briefing: { ...settings.briefing, frequency: e.target.value as 'daily' | 'weekly' },
+                  })
+                }
+                className="w-full rounded-xl bg-slate-950 border border-white/10 px-3 py-2 text-sm text-white"
+              >
+                <option value="daily">{lang === 'it' ? 'Giornaliero' : 'Daily'}</option>
+                <option value="weekly">{lang === 'it' ? 'Settimanale (Lun)' : 'Weekly (Mon)'}</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs text-slate-400 mb-1">{lang === 'it' ? 'Orario' : 'Time'}</label>
+              <input
+                type="time"
+                value={settings.briefing.time}
+                onChange={(e) =>
+                  setSettings({ ...settings, briefing: { ...settings.briefing, time: e.target.value } })
+                }
+                className="w-full rounded-xl bg-slate-950 border border-white/10 px-3 py-2 text-sm text-white font-mono"
+              />
+            </div>
+          </div>
+        </section>
+      </div>
+
       {/* Thresholds */}
       <section className="rounded-2xl border border-white/8 bg-slate-900/75 p-4 sm:p-5 space-y-4">
         <div className="flex items-center justify-between">
@@ -629,6 +751,8 @@ export function Settings({
             ['notifyOnThreshold', t.settings.notifyOnThreshold],
             ['notifyOnFailure', t.settings.notifyOnFailure],
             ['notifyOnMonitorDown', t.settings.notifyOnMonitor],
+            ['notifyOnOutage', lang === 'it' ? 'Avvisa su caduta linea WAN (Outage)' : 'Notify on WAN Outage'],
+            ['notifyOnIpChange', lang === 'it' ? 'Avvisa su cambio IP pubblico WAN' : 'Notify on WAN IP change'],
             ['notifyOnSuccess', t.settings.notifyOnSuccess],
           ].map(([key, label]) => (
             <label key={key} className="inline-flex items-center gap-2 cursor-pointer">
@@ -665,6 +789,34 @@ export function Settings({
             </div>
           </div>
         )}
+      </section>
+
+      {/* Home Assistant REST Integration */}
+      <section className="rounded-2xl border border-white/8 bg-slate-900/75 p-4 sm:p-5 space-y-3">
+        <div className="flex items-center gap-2">
+          <Home className="w-4 h-4 text-cyan-400" />
+          <h2 className="text-base font-semibold text-white">Home Assistant REST Sensor</h2>
+        </div>
+        <p className="text-xs text-slate-400">
+          {lang === 'it'
+            ? 'Endpoint JSON pronto per Home Assistant: GET /api/ha/sensors'
+            : 'Ready-to-use JSON endpoint for Home Assistant: GET /api/ha/sensors'}
+        </p>
+        <pre className="rounded-xl bg-black/60 border border-white/10 p-3 text-[11px] font-mono text-cyan-300 overflow-x-auto">{`sensor:
+  - platform: rest
+    name: SpeedMonitor
+    resource: ${window.location.origin}/api/ha/sensors
+    scan_interval: 300
+    value_template: "{{ value_json.download_mbps }}"
+    unit_of_measurement: "Mbps"
+    json_attributes:
+      - upload_mbps
+      - ping_ms
+      - jitter_ms
+      - bufferbloat_grade
+      - external_ip
+      - line_online
+      - sla_download_pct`}</pre>
       </section>
     </div>
   );

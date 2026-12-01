@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Lock } from 'lucide-react';
 import { api } from './api';
-import type { Capabilities, DashboardData, FavoriteServer, RunProgress } from './types';
+import type { BenchmarkProgress, Capabilities, DashboardData, FavoriteServer, RunProgress } from './types';
 import type { Lang } from './i18n';
 import { translations } from './i18n';
 import { Layout, type TabId } from './components/Layout';
@@ -31,6 +31,7 @@ export function App() {
   const [favoriteServers, setFavoriteServers] = useState<FavoriteServer[]>([]);
   const [runModalOpen, setRunModalOpen] = useState(false);
   const [liveRun, setLiveRun] = useState<RunProgress | null>(null);
+  const [benchmarkProgress, setBenchmarkProgress] = useState<BenchmarkProgress | null>(null);
   const [selectedResultId, setSelectedResultId] = useState<number | null>(null);
   const [refreshSignal, setRefreshSignal] = useState(0);
 
@@ -95,6 +96,24 @@ export function App() {
       setRefreshSignal((n) => n + 1);
     });
     es.addEventListener('dns_monitor:sample', () => {
+      setRefreshSignal((n) => n + 1);
+    });
+    es.addEventListener('outage:update', () => {
+      setRefreshSignal((n) => n + 1);
+      loadDashboard();
+    });
+    es.addEventListener('ip:changed', () => {
+      setRefreshSignal((n) => n + 1);
+      loadDashboard();
+    });
+    es.addEventListener('benchmark:start', (e) => {
+      setBenchmarkProgress(JSON.parse((e as MessageEvent).data));
+    });
+    es.addEventListener('benchmark:progress', (e) => {
+      setBenchmarkProgress(JSON.parse((e as MessageEvent).data));
+    });
+    es.addEventListener('benchmark:complete', () => {
+      setBenchmarkProgress(null);
       setRefreshSignal((n) => n + 1);
     });
 
@@ -204,6 +223,8 @@ export function App() {
         <History
           onOpenResult={setSelectedResultId}
           refreshSignal={refreshSignal}
+          favorites={favoriteServers}
+          benchmarkProgress={benchmarkProgress}
           lang={lang}
         />
       )}

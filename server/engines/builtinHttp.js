@@ -1,5 +1,6 @@
 import https from 'node:https';
 import { performance } from 'node:perf_hooks';
+import { computeBufferbloatGrade } from './bufferbloat.js';
 
 const CF_HEADERS = {
   'User-Agent':
@@ -35,17 +36,35 @@ async function measurePingSamples(count = 6) {
   };
 }
 
+async function probeSingleLoadedPing() {
+  try {
+    const t0 = performance.now();
+    const res = await fetch(`https://speed.cloudflare.com/__down?bytes=0&loaded=${Date.now()}`, {
+      cache: 'no-store',
+      headers: CF_HEADERS,
+      signal: AbortSignal.timeout(5_000),
+    });
+    if (!res.ok) return null;
+    await res.arrayBuffer();
+    return Number((performance.now() - t0).toFixed(2));
+  } catch {
+    return null;
+  }
+}
+
 async function measureDownload(onSample) {
   // Start small and scale up adaptively within a ~12s phase budget
   let nextBytes = 2_000_000;
   let totalBytes = 0;
   let totalSec = 0;
+  const loadedPings = [];
   const phaseStart = performance.now();
   const maxSteps = 4;
 
   for (let i = 0; i < maxSteps; i++) {
     const bytes = nextBytes;
     const t0 = performance.now();
+    const pingPromise = i === 1 ? probeSingleLoadedPing() : null;
     const res = await fetch(`https://speed.cloudflare.com/__down?bytes=${bytes}&r=${Date.now()}_${i}`, {
       cache: 'no-store',
       headers: CF_HEADERS,
@@ -56,6 +75,10 @@ async function measureDownload(onSample) {
       throw new Error(`Download probe failed with HTTP ${res.status}`);
     }
     const buf = await res.arrayBuffer();
+    if (pingPromise) {
+      const lp = await pingPromise;
+      if (lp != null) loadedPings.push(lp);
+    }
     const elapsedSec = Math.max(0.01, (performance.now() - t0) / 1000);
     totalBytes += buf.byteLength;
     totalSec += elapsedSec;
@@ -71,6 +94,7 @@ async function measureDownload(onSample) {
   return {
     mbps: Number(((totalBytes * 8) / totalSec / 1_000_000).toFixed(2)),
     bytes: totalBytes,
+    loadedPingMs: loadedPings.length ? loadedPings[0] : null,
   };
 }
 
@@ -147,16 +171,21 @@ async function measureUpload(onSample) {
   let nextBytes = 1_000_000;
   let totalBytes = 0;
   let totalSec = 0;
+  let loadedPingMs = null;
   const phaseStart = performance.now();
   const maxSteps = 4;
 
   for (let i = 0; i < maxSteps; i++) {
     let chunkRes;
+    const pingPromise = i === 0 ? probeSingleLoadedPing() : null;
     try {
       chunkRes = await uploadChunkHttps(nextBytes);
     } catch (err) {
       if (totalBytes > 0) break;
       throw err;
+    }
+    if (pingPromise) {
+      loadedPingMs = await pingPromise;
     }
 
     totalBytes += chunkRes.bytes;
@@ -172,6 +201,7 @@ async function measureUpload(onSample) {
   return {
     mbps: Number(((totalBytes * 8) / totalSec / 1_000_000).toFixed(2)),
     bytes: totalBytes,
+    loadedPingMs,
   };
 }
 
@@ -217,6 +247,9 @@ export async function runBuiltinHttpTest(_opts = {}, onProgress = () => {}) {
     ping_ms: pingMs,
     jitter_ms: jitterMs,
     packet_loss: 0,
+    download_latency_ms: dl.loadedPingMs,
+    upload_latency_ms: ul.loadedPingMs,
+    bufferbloat_grade: computeBufferbloatGrade(pingMs, dl.loadedPingMs, ul.loadedPingMs),
     download_bytes: dl.bytes,
     upload_bytes: ul.bytes,
     duration_ms: Date.now() - startedAt,

@@ -8,6 +8,7 @@ import {
   Play,
   Plus,
   RefreshCw,
+  ShieldAlert,
   Trash2,
   X,
   XCircle,
@@ -16,8 +17,10 @@ import { api } from '../api';
 import type {
   DnsMonitorItem,
   DnsProtocol,
+  IpHistoryItem,
   MonitorItem,
   MonitorSample,
+  OutageItem,
   ScheduleConfig,
   TracerouteHop,
   TracerouteJob,
@@ -104,7 +107,7 @@ const DNS_PRESETS: Array<{ label: string; protocol: DnsProtocol; target: string;
 
 export function Monitors({ lang, refreshSignal }: { lang: Lang; refreshSignal: number }) {
   const t = translations[lang];
-  const [subTab, setSubTab] = useState<'ping' | 'dns' | 'traceroute'>('ping');
+  const [subTab, setSubTab] = useState<'ping' | 'dns' | 'traceroute' | 'outages'>('ping');
 
   // Ping / Packet loss monitors state
   const [monitors, setMonitors] = useState<MonitorItem[]>([]);
@@ -146,15 +149,24 @@ export function Monitors({ lang, refreshSignal }: { lang: Lang; refreshSignal: n
   const [dnsErr, setDnsErr] = useState('');
   const [busyDnsId, setBusyDnsId] = useState<number | null>(null);
 
+  // Outages & Public IP history
+  const [outages, setOutages] = useState<OutageItem[]>([]);
+  const [activeOutage, setActiveOutage] = useState<OutageItem | null>(null);
+  const [ipHistory, setIpHistory] = useState<IpHistoryItem[]>([]);
+
   const loadAll = async () => {
-    const [mRes, tRes, dRes] = await Promise.all([
+    const [mRes, tRes, dRes, oRes] = await Promise.all([
       api.getMonitors(24),
       api.getTraceroutes(),
       api.getDnsMonitors(24),
+      api.getOutages(),
     ]);
     setMonitors(mRes.monitors);
     setJobs(tRes.jobs);
     setDnsMonitors(dRes.monitors);
+    setOutages(oRes.outages);
+    setActiveOutage(oRes.activeOutage);
+    setIpHistory(oRes.ipHistory);
   };
 
   useEffect(() => {
@@ -426,6 +438,15 @@ export function Monitors({ lang, refreshSignal }: { lang: Lang; refreshSignal: n
             >
               <Network className="w-3.5 h-3.5" />
               {t.tools.scheduledTrace} ({jobs.length})
+            </button>
+            <button
+              onClick={() => setSubTab('outages')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium ${
+                subTab === 'outages' ? 'bg-cyan-500/20 text-cyan-300' : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <ShieldAlert className={`w-3.5 h-3.5 ${activeOutage ? 'text-rose-400 animate-pulse' : ''}`} />
+              Outage &amp; IP ({outages.length})
             </button>
           </div>
 
@@ -988,6 +1009,86 @@ export function Monitors({ lang, refreshSignal }: { lang: Lang; refreshSignal: n
                 </div>
               </div>
             ))}
+          </div>
+        </div>
+      )}
+
+      {/* Sub-tab 4: WAN Outages & Public IP History */}
+      {subTab === 'outages' && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div className="rounded-2xl border border-white/8 bg-slate-900/75 p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-semibold text-white">
+                {lang === 'it' ? 'Cronologia Outage WAN' : 'WAN Outage Timeline'}
+              </h2>
+              {activeOutage ? (
+                <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-rose-500/20 text-rose-300 border border-rose-500/40 animate-pulse">
+                  OUTAGE IN CORSO
+                </span>
+              ) : (
+                <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                  LINEA ONLINE
+                </span>
+              )}
+            </div>
+
+            {outages.length === 0 ? (
+              <div className="py-8 text-center text-xs text-slate-500">
+                {lang === 'it' ? 'Nessuna caduta linea registrata.' : 'No WAN outages recorded.'}
+              </div>
+            ) : (
+              <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
+                {outages.map((o) => (
+                  <div key={o.id} className="rounded-xl bg-slate-950/60 border border-white/8 p-3 text-xs space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className={o.ended_at ? 'text-slate-200 font-medium' : 'text-rose-300 font-semibold'}>
+                        {new Date(o.started_at).toLocaleString()}
+                      </span>
+                      <span className="font-mono text-amber-300">
+                        {o.duration_sec != null
+                          ? o.duration_sec >= 60
+                            ? `${Math.floor(o.duration_sec / 60)}m ${o.duration_sec % 60}s`
+                            : `${o.duration_sec}s`
+                          : 'Ongoing'}
+                      </span>
+                    </div>
+                    {o.reason && <div className="text-[11px] text-slate-400">{o.reason}</div>}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="rounded-2xl border border-white/8 bg-slate-900/75 p-4 space-y-3">
+            <h2 className="text-sm font-semibold text-white">
+              {lang === 'it' ? 'Storico Cambio IP Pubblico' : 'Public WAN IP History'}
+            </h2>
+            {ipHistory.length === 0 ? (
+              <div className="py-8 text-center text-xs text-slate-500">
+                {lang === 'it' ? 'Esegui almeno uno speedtest per rilevare l\'IP WAN.' : 'Run a speedtest to record your WAN IP.'}
+              </div>
+            ) : (
+              <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
+                {ipHistory.map((item, idx) => (
+                  <div key={item.id} className="flex items-center justify-between gap-2 rounded-xl bg-slate-950/60 border border-white/8 px-3 py-2.5 text-xs">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-mono font-semibold text-cyan-300">{item.ip}</span>
+                        {idx === 0 && (
+                          <span className="px-1.5 py-0.5 rounded text-[10px] bg-emerald-500/15 text-emerald-300">
+                            Attuale
+                          </span>
+                        )}
+                      </div>
+                      {item.isp && <div className="text-[11px] text-slate-400">{item.isp}</div>}
+                    </div>
+                    <span className="text-[11px] text-slate-400">
+                      {new Date(item.detected_at).toLocaleString()}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       )}

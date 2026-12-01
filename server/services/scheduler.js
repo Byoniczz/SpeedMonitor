@@ -4,6 +4,7 @@ import { runSpeedtestEngine } from '../engines/index.js';
 import { broadcastEvent } from './sse.js';
 import { dispatchNotification, evaluateThresholds } from './notifier.js';
 import { createScheduleRunner } from './scheduleHelper.js';
+import { trackPublicIp } from './outageTracker.js';
 
 let runner = null;
 let pruneJob = null;
@@ -61,6 +62,10 @@ export async function executeSpeedtest({ trigger = 'manual', engine, serverId } 
       ...resultData,
       trigger_type: trigger,
     });
+
+    if (saved.external_ip) {
+      trackPublicIp(saved.external_ip, saved.isp);
+    }
 
     const breaches = evaluateThresholds(saved, settings.thresholds);
     const { notifications } = settings;

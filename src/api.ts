@@ -1,11 +1,15 @@
 import type {
   AppSettings,
+  BenchmarkBatch,
+  BenchmarkProgress,
   Capabilities,
   DashboardData,
   DnsMonitorItem,
   FavoriteServer,
+  IpHistoryItem,
   MonitorItem,
   OoklaServer,
+  OutageItem,
   ScheduleConfig,
   SpeedtestResult,
   TracerouteJob,
@@ -158,4 +162,22 @@ export const api = {
         error_message?: string;
       }>;
     }>('/api/notifications/logs'),
+
+  testBriefing: () =>
+    request<{ results: Array<{ channel: string; ok: boolean; error?: string }> }>('/api/briefing/test', {
+      method: 'POST',
+    }),
+
+  getOutages: () =>
+    request<{
+      activeOutage: OutageItem | null;
+      outages: OutageItem[];
+      ipHistory: IpHistoryItem[];
+      currentIp: IpHistoryItem | null;
+    }>('/api/outages'),
+
+  getBenchmarks: () => request<{ active: BenchmarkProgress | null; batches: BenchmarkBatch[] }>('/api/benchmarks'),
+  runBenchmark: (targets: Array<{ engine: string; serverId?: string; serverName?: string; serverLocation?: string }>) =>
+    request<{ started: boolean }>('/api/benchmarks/run', { method: 'POST', body: JSON.stringify({ targets }) }),
+  deleteBenchmark: (id: string) => request<{ ok: boolean }>(`/api/benchmarks/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 };

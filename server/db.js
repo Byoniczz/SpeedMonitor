@@ -34,7 +34,10 @@ db.exec(`
     interface_name TEXT,
     result_url TEXT,
     error_message TEXT,
-    raw_json TEXT
+    raw_json TEXT,
+    download_latency_ms REAL,
+    upload_latency_ms REAL,
+    bufferbloat_grade TEXT
   );
 
   CREATE INDEX IF NOT EXISTS idx_speedtests_created ON speedtests(created_at DESC);
@@ -135,7 +138,61 @@ db.exec(`
   );
 
   CREATE INDEX IF NOT EXISTS idx_dns_monitor_samples_lookup ON dns_monitor_samples(monitor_id, created_at DESC);
+
+  CREATE TABLE IF NOT EXISTS outages (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    started_at TEXT NOT NULL,
+    ended_at TEXT,
+    duration_sec INTEGER,
+    reason TEXT
+  );
+
+  CREATE TABLE IF NOT EXISTS ip_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ip TEXT NOT NULL,
+    isp TEXT,
+    detected_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS benchmark_batches (
+    id TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL,
+    total_targets INTEGER NOT NULL,
+    completed_targets INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'running'
+  );
+
+  CREATE TABLE IF NOT EXISTS benchmark_results (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    batch_id TEXT NOT NULL REFERENCES benchmark_batches(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL,
+    engine TEXT NOT NULL,
+    server_id TEXT,
+    server_name TEXT,
+    server_location TEXT,
+    status TEXT NOT NULL,
+    download_mbps REAL,
+    upload_mbps REAL,
+    ping_ms REAL,
+    jitter_ms REAL,
+    packet_loss REAL,
+    download_latency_ms REAL,
+    upload_latency_ms REAL,
+    bufferbloat_grade TEXT,
+    duration_ms INTEGER,
+    error_message TEXT
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_benchmark_results_batch ON benchmark_results(batch_id, id ASC);
 `);
+
+// Safe column migration for existing speedtests tables
+{
+  const cols = new Set(db.prepare('PRAGMA table_info(speedtests)').all().map((c) => c.name));
+  if (!cols.has('download_latency_ms')) db.exec('ALTER TABLE speedtests ADD COLUMN download_latency_ms REAL;');
+  if (!cols.has('upload_latency_ms')) db.exec('ALTER TABLE speedtests ADD COLUMN upload_latency_ms REAL;');
+  if (!cols.has('bufferbloat_grade')) db.exec('ALTER TABLE speedtests ADD COLUMN bufferbloat_grade TEXT;');
+}
 
 export const DEFAULT_SCHEDULE_CONFIG = {
   mode: 'interval',
@@ -158,6 +215,16 @@ export const DEFAULT_SETTINGS = {
   scheduleConfig: DEFAULT_SCHEDULE_CONFIG,
   retentionDays: 90,
   language: 'it',
+  sla: {
+    enabled: false,
+    contractDownloadMbps: 1000,
+    contractUploadMbps: 300,
+  },
+  briefing: {
+    enabled: false,
+    frequency: 'daily',
+    time: '08:00',
+  },
   thresholds: {
     enabled: false,
     minDownloadMbps: 100,
@@ -181,6 +248,8 @@ export const DEFAULT_SETTINGS = {
     notifyOnThreshold: true,
     notifyOnFailure: true,
     notifyOnMonitorDown: true,
+    notifyOnIpChange: true,
+    notifyOnOutage: true,
   },
 };
 
@@ -285,13 +354,15 @@ export function insertSpeedtest(entry) {
       download_mbps, upload_mbps, ping_ms, jitter_ms, packet_loss,
       download_bytes, upload_bytes, duration_ms,
       server_id, server_name, server_location, server_country,
-      isp, external_ip, interface_name, result_url, error_message, raw_json
+      isp, external_ip, interface_name, result_url, error_message, raw_json,
+      download_latency_ms, upload_latency_ms, bufferbloat_grade
     ) VALUES (
       ?, ?, ?, ?,
       ?, ?, ?, ?, ?,
       ?, ?, ?,
       ?, ?, ?, ?,
-      ?, ?, ?, ?, ?, ?
+      ?, ?, ?, ?, ?, ?,
+      ?, ?, ?
     )
   `);
   const info = stmt.run(
@@ -316,7 +387,10 @@ export function insertSpeedtest(entry) {
     entry.interface_name ?? null,
     entry.result_url ?? null,
     entry.error_message ?? null,
-    entry.raw_json ?? null
+    entry.raw_json ?? null,
+    entry.download_latency_ms ?? null,
+    entry.upload_latency_ms ?? null,
+    entry.bufferbloat_grade ?? null
   );
   return db.prepare('SELECT * FROM speedtests WHERE id = ?').get(info.lastInsertRowid);
 }
@@ -338,7 +412,7 @@ export function listSpeedtests({ limit = 100, offset = 0, engine, status, sinceI
   }
   const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
   const items = db
-    .prepare(`SELECT id, created_at, engine, status, trigger_type, download_mbps, upload_mbps, ping_ms, jitter_ms, packet_loss, download_bytes, upload_bytes, duration_ms, server_id, server_name, server_location, server_country, isp, external_ip, interface_name, result_url, error_message FROM speedtests ${where} ORDER BY created_at DESC LIMIT ? OFFSET ?`)
+    .prepare(`SELECT id, created_at, engine, status, trigger_type, download_mbps, upload_mbps, ping_ms, jitter_ms, packet_loss, download_bytes, upload_bytes, duration_ms, server_id, server_name, server_location, server_country, isp, external_ip, interface_name, result_url, error_message, download_latency_ms, upload_latency_ms, bufferbloat_grade FROM speedtests ${where} ORDER BY created_at DESC LIMIT ? OFFSET ?`)
     .all(...params, limit, offset);
   const total = db.prepare(`SELECT COUNT(*) as c FROM speedtests ${where}`).get(...params).c;
   return { items, total };
@@ -402,4 +476,7 @@ export function pruneOldData(retentionDays) {
   db.prepare('DELETE FROM notification_logs WHERE created_at < ?').run(cutoff);
   db.prepare('DELETE FROM traceroute_runs WHERE created_at < ?').run(cutoff);
   db.prepare('DELETE FROM dns_monitor_samples WHERE created_at < ?').run(cutoff);
+  db.prepare('DELETE FROM outages WHERE ended_at IS NOT NULL AND ended_at < ?').run(cutoff);
+  db.prepare('DELETE FROM ip_history WHERE detected_at < ?').run(cutoff);
+  db.prepare('DELETE FROM benchmark_batches WHERE created_at < ?').run(cutoff);
 }

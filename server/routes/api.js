@@ -28,6 +28,14 @@ import {
   listDnsMonitorsWithStats,
   reloadDnsMonitorTimers,
 } from '../services/dnsMonitors.js';
+import { listOutagesAndIp } from '../services/outageTracker.js';
+import { reloadBriefingScheduler, sendBriefingNow } from '../services/briefing.js';
+import {
+  deleteBenchmarkBatch,
+  getBenchmarkState,
+  listBenchmarkBatches,
+  runMultiServerBenchmark,
+} from '../services/benchmark.js';
 
 const router = express.Router();
 
@@ -107,6 +115,67 @@ router.post('/auth/logout', (_req, res) => {
   res.json({ ok: true });
 });
 
+// Home Assistant REST sensor endpoint (supports optional Bearer / ?token= when AUTH_PASSWORD is set)
+router.get('/ha/sensors', (req, res) => {
+  if (config.authPassword) {
+    const cookies = parseCookies(req);
+    const bearer = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '').trim();
+    const queryTok = String(req.query.token || '').trim();
+    const ok = verifyToken(cookies.sm_session) || bearer === config.authPassword || queryTok === config.authPassword;
+    if (!ok) return res.status(401).json({ error: 'Unauthorized' });
+  }
+
+  const since24h = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
+  const stats24h = getSpeedtestStats(since24h, 'all');
+  const latest = db.prepare('SELECT * FROM speedtests ORDER BY created_at DESC LIMIT 1').get() || null;
+  const settings = getAllSettings();
+  const monitors = listMonitorsWithStats(24);
+  const dnsMonitors = listDnsMonitorsWithStats(24);
+  const outageInfo = listOutagesAndIp(5);
+
+  const monitorsUp = monitors.filter((m) => m.latest?.status === 'up' || m.latest?.status === 'degraded').length;
+  const monitorsDown = monitors.filter((m) => m.latest?.status === 'down').length;
+  const dnsUp = dnsMonitors.filter((m) => m.latest?.status === 'up').length;
+
+  const slaDl =
+    settings.sla?.enabled && settings.sla.contractDownloadMbps > 0 && stats24h.avg_download != null
+      ? Number(((stats24h.avg_download / settings.sla.contractDownloadMbps) * 100).toFixed(1))
+      : null;
+  const slaUl =
+    settings.sla?.enabled && settings.sla.contractUploadMbps > 0 && stats24h.avg_upload != null
+      ? Number(((stats24h.avg_upload / settings.sla.contractUploadMbps) * 100).toFixed(1))
+      : null;
+
+  res.json({
+    status: outageInfo.activeOutage ? 'outage' : latest?.status || 'unknown',
+    line_online: !outageInfo.activeOutage,
+    active_outage: Boolean(outageInfo.activeOutage),
+    last_test_at: latest?.created_at || null,
+    engine: latest?.engine || settings.engine,
+    download_mbps: latest?.download_mbps ?? null,
+    upload_mbps: latest?.upload_mbps ?? null,
+    ping_ms: latest?.ping_ms ?? null,
+    jitter_ms: latest?.jitter_ms ?? null,
+    packet_loss: latest?.packet_loss ?? null,
+    download_latency_ms: latest?.download_latency_ms ?? null,
+    upload_latency_ms: latest?.upload_latency_ms ?? null,
+    bufferbloat_grade: latest?.bufferbloat_grade ?? null,
+    server_name: latest?.server_name ?? null,
+    isp: latest?.isp ?? null,
+    external_ip: outageInfo.currentIp?.ip || latest?.external_ip || null,
+    avg_24h_download_mbps: stats24h.avg_download != null ? Number(stats24h.avg_download.toFixed(2)) : null,
+    avg_24h_upload_mbps: stats24h.avg_upload != null ? Number(stats24h.avg_upload.toFixed(2)) : null,
+    avg_24h_ping_ms: stats24h.avg_ping != null ? Number(stats24h.avg_ping.toFixed(2)) : null,
+    sla_download_pct: slaDl,
+    sla_upload_pct: slaUl,
+    monitors_total: monitors.length,
+    monitors_up: monitorsUp,
+    monitors_down: monitorsDown,
+    dns_monitors_total: dnsMonitors.length,
+    dns_monitors_up: dnsUp,
+  });
+});
+
 // Auth gate for all remaining /api endpoints when AUTH_PASSWORD is set
 router.use((req, res, next) => {
   if (!config.authPassword) return next();
@@ -139,7 +208,7 @@ router.get('/dashboard', (req, res) => {
   }
   const chartPoints = db
     .prepare(
-      `SELECT id, created_at, engine, download_mbps, upload_mbps, ping_ms, jitter_ms, packet_loss, server_name
+      `SELECT id, created_at, engine, download_mbps, upload_mbps, ping_ms, jitter_ms, packet_loss, server_name, download_latency_ms, upload_latency_ms, bufferbloat_grade
        FROM speedtests
        WHERE ${clauses.join(' AND ')}
        ORDER BY created_at ASC
@@ -147,12 +216,53 @@ router.get('/dashboard', (req, res) => {
     )
     .all(...params);
 
+  // Build 24-hour saturation heatmap (00..23 local server hour)
+  const buckets = Array.from({ length: 24 }, (_, hour) => ({ hour, dlSum: 0, ulSum: 0, pingSum: 0, count: 0 }));
+  for (const p of chartPoints) {
+    const h = new Date(p.created_at).getHours();
+    const b = buckets[h];
+    if (!b || p.download_mbps == null) continue;
+    b.dlSum += p.download_mbps;
+    b.ulSum += p.upload_mbps || 0;
+    b.pingSum += p.ping_ms || 0;
+    b.count += 1;
+  }
+  const hourlyHeatmap = buckets.map((b) => ({
+    hour: b.hour,
+    count: b.count,
+    avgDownload: b.count ? Number((b.dlSum / b.count).toFixed(1)) : null,
+    avgUpload: b.count ? Number((b.ulSum / b.count).toFixed(1)) : null,
+    avgPing: b.count ? Number((b.pingSum / b.count).toFixed(1)) : null,
+  }));
+
   const monitors = listMonitorsWithStats(24);
   const settings = getAllSettings();
+  const outageInfo = listOutagesAndIp(8);
+
+  const sla = {
+    enabled: Boolean(settings.sla?.enabled),
+    contractDownloadMbps: settings.sla?.contractDownloadMbps || 1000,
+    contractUploadMbps: settings.sla?.contractUploadMbps || 300,
+    downloadPct:
+      settings.sla?.enabled && settings.sla.contractDownloadMbps > 0 && stats.avg_download != null
+        ? Number(((stats.avg_download / settings.sla.contractDownloadMbps) * 100).toFixed(1))
+        : null,
+    uploadPct:
+      settings.sla?.enabled && settings.sla.contractUploadMbps > 0 && stats.avg_upload != null
+        ? Number(((stats.avg_upload / settings.sla.contractUploadMbps) * 100).toFixed(1))
+        : null,
+  };
 
   res.json({
     stats,
     chartPoints,
+    hourlyHeatmap,
+    sla,
+    outageState: {
+      activeOutage: outageInfo.activeOutage,
+      currentIp: outageInfo.currentIp,
+      recentOutages: outageInfo.outages,
+    },
     monitors,
     currentRun: getRunState(),
     nextRun: getNextRunIso(),
@@ -630,6 +740,7 @@ router.put('/settings', (req, res) => {
   }
   const updated = updateSettings(payload);
   reloadScheduler();
+  reloadBriefingScheduler();
   if (req.body?.retentionDays) {
     pruneOldData(updated.retentionDays);
   }
@@ -637,6 +748,43 @@ router.put('/settings', (req, res) => {
     settings: updated,
     nextRun: getNextRunIso(),
   });
+});
+
+// Outages & Public IP History
+router.get('/outages', (_req, res) => {
+  res.json(listOutagesAndIp(30));
+});
+
+// Briefing test
+router.post('/briefing/test', async (_req, res) => {
+  const results = await sendBriefingNow();
+  res.json({ results });
+});
+
+// Multi-server Benchmarks (isolated from speedtests historical chart)
+router.get('/benchmarks', (_req, res) => {
+  res.json({
+    active: getBenchmarkState(),
+    batches: listBenchmarkBatches(15),
+  });
+});
+
+router.post('/benchmarks/run', async (req, res) => {
+  const targets = req.body?.targets;
+  if (!Array.isArray(targets) || targets.length === 0) {
+    return res.status(400).json({ error: 'Select at least one target server' });
+  }
+  if (getBenchmarkState() || getRunState()) {
+    return res.status(409).json({ error: 'A speedtest or benchmark is already running' });
+  }
+  runMultiServerBenchmark(targets).catch(() => {});
+  res.status(202).json({ started: true });
+});
+
+router.delete('/benchmarks/:id', (req, res) => {
+  const ok = deleteBenchmarkBatch(String(req.params.id));
+  if (!ok) return res.status(404).json({ error: 'Benchmark batch not found' });
+  res.json({ ok: true });
 });
 
 router.post('/notifications/test', async (_req, res) => {

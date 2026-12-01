@@ -51,3 +51,25 @@ export function MonitorStatusBadge({ status }: { status?: string | null }) {
     </span>
   );
 }
+
+export function BufferbloatBadge({ grade }: { grade?: string | null }) {
+  if (!grade) return null;
+  const styles: Record<string, string> = {
+    'A+': 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40',
+    A: 'bg-cyan-500/20 text-cyan-300 border-cyan-500/40',
+    B: 'bg-sky-500/20 text-sky-300 border-sky-500/40',
+    C: 'bg-amber-500/20 text-amber-300 border-amber-500/40',
+    D: 'bg-orange-500/20 text-orange-300 border-orange-500/40',
+    F: 'bg-rose-500/20 text-rose-300 border-rose-500/40',
+  };
+  return (
+    <span
+      title={`Bufferbloat Grade: ${grade}`}
+      className={`inline-flex items-center px-2 py-0.5 rounded-md text-[11px] font-bold font-mono border ${
+        styles[grade] || 'bg-slate-800 text-slate-300 border-slate-700'
+      }`}
+    >
+      BB {grade}
+    </span>
+  );
+}

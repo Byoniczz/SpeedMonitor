@@ -8,6 +8,7 @@ import { reloadScheduler } from './services/scheduler.js';
 import { startMonitors } from './services/monitors.js';
 import { startTracerouteScheduler } from './services/tracerouteScheduler.js';
 import { startDnsMonitors } from './services/dnsMonitors.js';
+import { reloadBriefingScheduler } from './services/briefing.js';
 
 const app = express();
 app.disable('x-powered-by');
@@ -34,6 +35,7 @@ const server = app.listen(config.port, config.host, () => {
   startMonitors();
   startTracerouteScheduler();
   startDnsMonitors();
+  reloadBriefingScheduler();
 });
 
 const shutdown = () => {
