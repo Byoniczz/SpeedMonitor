@@ -137,6 +137,8 @@ export const DEFAULT_SETTINGS = {
     maxPacketLoss: 2,
   },
   notifications: {
+    serviceUrls: '',
+    smtpUrl: '',
     discordWebhook: '',
     slackWebhook: '',
     telegramBotToken: '',

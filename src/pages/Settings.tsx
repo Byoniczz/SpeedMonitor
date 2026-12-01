@@ -434,6 +434,47 @@ export function Settings({
 
         {testNotifStatus && <div className="text-xs text-cyan-300 font-mono">{testNotifStatus}</div>}
 
+        <div className="space-y-3 text-xs">
+          <div>
+            <label className="block text-xs text-slate-300 font-medium mb-1">
+              {lang === 'it'
+                ? 'URL Shoutrrr / Servizi (uno per riga — compatibile con Netronome)'
+                : 'Shoutrrr / Service URLs (one per line — Netronome compatible)'}
+            </label>
+            <textarea
+              rows={3}
+              placeholder={
+                'telegram://<bot_token>@telegram/?chats=<chat_id>\nsmtp://<user>@<smtp_host>:587/?fromaddress=<from>&toaddresses=<to>'
+              }
+              value={settings.notifications.serviceUrls}
+              onChange={(e) =>
+                setSettings({
+                  ...settings,
+                  notifications: { ...settings.notifications, serviceUrls: e.target.value },
+                })
+              }
+              className="w-full rounded-xl bg-slate-950 border border-white/10 px-3 py-2 text-white font-mono text-xs"
+            />
+            <p className="text-[11px] text-slate-500 mt-1">
+              {lang === 'it'
+                ? 'Supporta telegram://, smtp://, smtps://, discord://, slack://, ntfy://, gotify://, https://'
+                : 'Supports telegram://, smtp://, smtps://, discord://, slack://, ntfy://, gotify://, https://'}
+            </p>
+          </div>
+
+          <input
+            placeholder="Email SMTP URL (smtp://... or smtps://...)"
+            value={settings.notifications.smtpUrl}
+            onChange={(e) =>
+              setSettings({
+                ...settings,
+                notifications: { ...settings.notifications, smtpUrl: e.target.value },
+              })
+            }
+            className="w-full rounded-xl bg-slate-950 border border-white/10 px-3 py-2 text-white font-mono"
+          />
+        </div>
+
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
           <input
             placeholder="Discord Webhook URL"
@@ -458,7 +499,7 @@ export function Settings({
             className="rounded-xl bg-slate-950 border border-white/10 px-3 py-2 text-white"
           />
           <input
-            placeholder="Telegram Bot Token"
+            placeholder="Telegram Bot Token (or telegram:// URL)"
             value={settings.notifications.telegramBotToken}
             onChange={(e) =>
               setSettings({

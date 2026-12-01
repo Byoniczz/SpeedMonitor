@@ -93,6 +93,8 @@ export interface ThresholdSettings {
 }
 
 export interface NotificationSettings {
+  serviceUrls: string;
+  smtpUrl: string;
   discordWebhook: string;
   slackWebhook: string;
   telegramBotToken: string;
