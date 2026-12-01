@@ -204,7 +204,7 @@ export function App() {
 
       {tab === 'monitors' && <Monitors lang={lang} refreshSignal={refreshSignal} />}
 
-      {tab === 'tools' && <Tools lang={lang} refreshSignal={refreshSignal} />}
+      {tab === 'tools' && <Tools lang={lang} />}
 
       {tab === 'settings' && (
         <Settings
