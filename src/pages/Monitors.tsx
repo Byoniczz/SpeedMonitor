@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   Activity,
   CheckCircle2,
+  Globe,
   Network,
   Pause,
   Play,
@@ -13,6 +14,8 @@ import {
 } from 'lucide-react';
 import { api } from '../api';
 import type {
+  DnsMonitorItem,
+  DnsProtocol,
   MonitorItem,
   MonitorSample,
   ScheduleConfig,
@@ -64,9 +67,38 @@ function MiniSparkline({ samples }: { samples: MonitorSample[] }) {
   );
 }
 
+function DnsSparkline({ samples }: { samples: Array<{ id?: number; status: string; latency_ms: number | null }> }) {
+  if (!samples.length) return <div className="h-10 flex items-center text-[11px] text-slate-600">No samples yet</div>;
+  const maxMs = Math.max(20, ...samples.map((s) => s.latency_ms || 0));
+  const w = 240;
+  const h = 38;
+  return (
+    <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-10">
+      {samples.map((s, idx) => {
+        const barW = Math.max(2, w / Math.max(samples.length, 20) - 1.5);
+        const x = (idx / Math.max(1, samples.length - 1)) * (w - barW);
+        const barH = s.status === 'down' ? h : Math.max(4, ((s.latency_ms || 1) / maxMs) * (h - 4));
+        const y = h - barH;
+        const fill = s.status === 'down' ? '#fb7185' : s.status === 'degraded' ? '#fbbf24' : '#38bdf8';
+        return <rect key={s.id || idx} x={x} y={y} width={barW} height={barH} rx="1.5" fill={fill} opacity="0.85" />;
+      })}
+    </svg>
+  );
+}
+
+const DNS_PRESETS: Array<{ label: string; protocol: DnsProtocol; target: string; port: number; sni: string }> = [
+  { label: 'Cloudflare UDP', protocol: 'udp', target: '1.1.1.1', port: 53, sni: '' },
+  { label: 'Cloudflare DoT', protocol: 'dot', target: '1.1.1.1', port: 853, sni: 'cloudflare-dns.com' },
+  { label: 'Cloudflare DoH', protocol: 'doh', target: 'https://cloudflare-dns.com/dns-query', port: 443, sni: '' },
+  { label: 'Google DoT', protocol: 'dot', target: '8.8.8.8', port: 853, sni: 'dns.google' },
+  { label: 'Google DoH', protocol: 'doh', target: 'https://dns.google/dns-query', port: 443, sni: '' },
+  { label: 'Quad9 DoT', protocol: 'dot', target: '9.9.9.9', port: 853, sni: 'dns.quad9.net' },
+  { label: 'Quad9 DoH', protocol: 'doh', target: 'https://dns.quad9.net/dns-query', port: 443, sni: '' },
+];
+
 export function Monitors({ lang, refreshSignal }: { lang: Lang; refreshSignal: number }) {
   const t = translations[lang];
-  const [subTab, setSubTab] = useState<'ping' | 'traceroute'>('ping');
+  const [subTab, setSubTab] = useState<'ping' | 'dns' | 'traceroute'>('ping');
 
   // Ping / Packet loss monitors state
   const [monitors, setMonitors] = useState<MonitorItem[]>([]);
@@ -93,10 +125,28 @@ export function Monitors({ lang, refreshSignal }: { lang: Lang; refreshSignal: n
   const [selectedRun, setSelectedRun] = useState<TracerouteRun | null>(null);
   const [showRawRun, setShowRawRun] = useState(false);
 
+  // DNS monitors state
+  const [dnsMonitors, setDnsMonitors] = useState<DnsMonitorItem[]>([]);
+  const [showAddDns, setShowAddDns] = useState(false);
+  const [dnsName, setDnsName] = useState('');
+  const [dnsProto, setDnsProto] = useState<DnsProtocol>('dot');
+  const [dnsTarget, setDnsTarget] = useState('1.1.1.1');
+  const [dnsPort, setDnsPort] = useState(853);
+  const [dnsSni, setDnsSni] = useState('cloudflare-dns.com');
+  const [dnsDomain, setDnsDomain] = useState('cloudflare.com');
+  const [dnsInterval, setDnsInterval] = useState(60);
+  const [dnsErr, setDnsErr] = useState('');
+  const [busyDnsId, setBusyDnsId] = useState<number | null>(null);
+
   const loadAll = async () => {
-    const [mRes, tRes] = await Promise.all([api.getMonitors(24), api.getTraceroutes()]);
+    const [mRes, tRes, dRes] = await Promise.all([
+      api.getMonitors(24),
+      api.getTraceroutes(),
+      api.getDnsMonitors(24),
+    ]);
     setMonitors(mRes.monitors);
     setJobs(tRes.jobs);
+    setDnsMonitors(dRes.monitors);
   };
 
   useEffect(() => {
@@ -219,6 +269,48 @@ export function Monitors({ lang, refreshSignal }: { lang: Lang; refreshSignal: n
     setSelectedRun(res.run);
   };
 
+  // DNS monitor handlers
+  const handleCreateDns = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setDnsErr('');
+    try {
+      await api.createDnsMonitor({
+        name: dnsName,
+        protocol: dnsProto,
+        target: dnsTarget,
+        port: dnsPort,
+        sni: dnsSni,
+        test_domain: dnsDomain,
+        interval_sec: dnsInterval,
+      });
+      setDnsName('');
+      setShowAddDns(false);
+      await loadAll();
+    } catch (error) {
+      setDnsErr((error as Error).message);
+    }
+  };
+
+  const handleCheckDns = async (id: number) => {
+    setBusyDnsId(id);
+    try {
+      await api.checkDnsMonitor(id);
+      await loadAll();
+    } finally {
+      setBusyDnsId(null);
+    }
+  };
+
+  const handleToggleDns = async (m: DnsMonitorItem) => {
+    await api.updateDnsMonitor(m.id, { enabled: !m.enabled });
+    await loadAll();
+  };
+
+  const handleDeleteDns = async (id: number) => {
+    await api.deleteDnsMonitor(id);
+    setDnsMonitors((prev) => prev.filter((m) => m.id !== id));
+  };
+
   const parsedHops: TracerouteHop[] = (() => {
     if (!selectedRun?.hops_json) return [];
     try {
@@ -237,7 +329,7 @@ export function Monitors({ lang, refreshSignal }: { lang: Lang; refreshSignal: n
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-xl bg-slate-900 border border-white/10 p-1">
+          <div className="inline-flex flex-wrap rounded-xl bg-slate-900 border border-white/10 p-1">
             <button
               onClick={() => setSubTab('ping')}
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium ${
@@ -246,6 +338,15 @@ export function Monitors({ lang, refreshSignal }: { lang: Lang; refreshSignal: n
             >
               <Activity className="w-3.5 h-3.5" />
               Ping &amp; Loss ({monitors.length})
+            </button>
+            <button
+              onClick={() => setSubTab('dns')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium ${
+                subTab === 'dns' ? 'bg-cyan-500/20 text-cyan-300' : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <Globe className="w-3.5 h-3.5" />
+              DNS ({dnsMonitors.length})
             </button>
             <button
               onClick={() => setSubTab('traceroute')}
@@ -258,7 +359,7 @@ export function Monitors({ lang, refreshSignal }: { lang: Lang; refreshSignal: n
             </button>
           </div>
 
-          {subTab === 'ping' ? (
+          {subTab === 'ping' && (
             <button
               onClick={() => setShowAdd((v) => !v)}
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30"
@@ -266,7 +367,17 @@ export function Monitors({ lang, refreshSignal }: { lang: Lang; refreshSignal: n
               <Plus className="w-4 h-4" />
               {t.monitors.addMonitor}
             </button>
-          ) : (
+          )}
+          {subTab === 'dns' && (
+            <button
+              onClick={() => setShowAddDns((v) => !v)}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30"
+            >
+              <Plus className="w-4 h-4" />
+              {lang === 'it' ? 'Nuovo Monitor DNS' : 'Add DNS Monitor'}
+            </button>
+          )}
+          {subTab === 'traceroute' && (
             <button
               onClick={openCreateTrace}
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30"
@@ -421,7 +532,210 @@ export function Monitors({ lang, refreshSignal }: { lang: Lang; refreshSignal: n
         </>
       )}
 
-      {/* Sub-tab 2: Scheduled Traceroutes */}
+      {/* Sub-tab 2: DNS Monitors (UDP / TCP / DoT / DoH) */}
+      {subTab === 'dns' && (
+        <div className="space-y-4">
+          {showAddDns && (
+            <form onSubmit={handleCreateDns} className="rounded-2xl border border-cyan-500/30 bg-slate-900/90 p-4 space-y-3">
+              <div className="flex flex-wrap gap-1.5">
+                {DNS_PRESETS.map((p) => (
+                  <button
+                    key={p.label}
+                    type="button"
+                    onClick={() => {
+                      setDnsName(p.label);
+                      setDnsProto(p.protocol);
+                      setDnsTarget(p.target);
+                      setDnsPort(p.port);
+                      setDnsSni(p.sni);
+                    }}
+                    className="px-2.5 py-1 rounded-lg text-[11px] font-medium bg-slate-950 border border-white/10 text-slate-300 hover:text-cyan-300 hover:border-cyan-500/40"
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
+                <input
+                  required
+                  value={dnsName}
+                  onChange={(e) => setDnsName(e.target.value)}
+                  placeholder={lang === 'it' ? 'Nome (es. AdGuard DoT)' : 'Name (e.g. AdGuard DoT)'}
+                  className="lg:col-span-2 rounded-xl bg-slate-950 border border-white/10 px-3 py-2 text-sm text-white"
+                />
+                <select
+                  value={dnsProto}
+                  onChange={(e) => {
+                    const p = e.target.value as DnsProtocol;
+                    setDnsProto(p);
+                    setDnsPort(p === 'dot' ? 853 : p === 'doh' ? 443 : 53);
+                  }}
+                  className="rounded-xl bg-slate-950 border border-white/10 px-3 py-2 text-sm text-white"
+                >
+                  <option value="udp">UDP (Standard :53)</option>
+                  <option value="tcp">TCP (:53)</option>
+                  <option value="dot">DoT (TLS :853)</option>
+                  <option value="doh">DoH (HTTPS)</option>
+                </select>
+                <input
+                  required
+                  value={dnsTarget}
+                  onChange={(e) => setDnsTarget(e.target.value)}
+                  placeholder={dnsProto === 'doh' ? 'https://dns.google/dns-query' : '1.1.1.1'}
+                  className="lg:col-span-2 rounded-xl bg-slate-950 border border-white/10 px-3 py-2 text-sm text-white font-mono"
+                />
+                {dnsProto !== 'doh' ? (
+                  <input
+                    type="number"
+                    value={dnsPort}
+                    onChange={(e) => setDnsPort(Number(e.target.value))}
+                    placeholder="Port"
+                    className="rounded-xl bg-slate-950 border border-white/10 px-3 py-2 text-sm text-white font-mono"
+                  />
+                ) : (
+                  <input
+                    type="number"
+                    min={15}
+                    max={3600}
+                    value={dnsInterval}
+                    onChange={(e) => setDnsInterval(Number(e.target.value))}
+                    placeholder={t.monitors.interval}
+                    className="rounded-xl bg-slate-950 border border-white/10 px-3 py-2 text-sm text-white font-mono"
+                  />
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <input
+                  value={dnsDomain}
+                  onChange={(e) => setDnsDomain(e.target.value)}
+                  placeholder={lang === 'it' ? 'Dominio test (es. cloudflare.com)' : 'Query domain'}
+                  className="rounded-xl bg-slate-950 border border-white/10 px-3 py-2 text-xs text-white font-mono"
+                />
+                {dnsProto === 'dot' && (
+                  <input
+                    value={dnsSni}
+                    onChange={(e) => setDnsSni(e.target.value)}
+                    placeholder="TLS SNI (es. cloudflare-dns.com)"
+                    className="rounded-xl bg-slate-950 border border-white/10 px-3 py-2 text-xs text-white font-mono"
+                  />
+                )}
+                {dnsProto !== 'doh' && (
+                  <input
+                    type="number"
+                    min={15}
+                    max={3600}
+                    value={dnsInterval}
+                    onChange={(e) => setDnsInterval(Number(e.target.value))}
+                    placeholder={t.monitors.interval}
+                    className="rounded-xl bg-slate-950 border border-white/10 px-3 py-2 text-xs text-white font-mono"
+                  />
+                )}
+              </div>
+
+              {dnsErr && <div className="text-xs text-rose-400">{dnsErr}</div>}
+
+              <div className="flex items-center justify-end gap-2">
+                <button type="button" onClick={() => setShowAddDns(false)} className="px-3 py-1.5 rounded-xl text-xs text-slate-400 hover:text-white">
+                  {t.common.cancel}
+                </button>
+                <button type="submit" className="px-4 py-2 rounded-xl text-xs font-semibold bg-cyan-400 text-slate-950 hover:bg-cyan-300">
+                  {t.monitors.create}
+                </button>
+              </div>
+            </form>
+          )}
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {dnsMonitors.map((m) => {
+              let answers: string[] = [];
+              if (m.latest?.answers_json) {
+                try {
+                  answers = JSON.parse(m.latest.answers_json);
+                } catch {
+                  // ignore
+                }
+              }
+              return (
+                <div
+                  key={m.id}
+                  className={`rounded-2xl border bg-slate-900/75 p-4 space-y-3 ${m.enabled ? 'border-white/8' : 'border-white/5 opacity-60'}`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <h3 className="font-semibold text-white">{m.name}</h3>
+                        <span className="px-2 py-0.5 rounded-md text-[10px] font-mono uppercase bg-sky-500/15 text-sky-300 border border-sky-500/30">
+                          {m.protocol}{m.protocol !== 'doh' ? ` :${m.port}` : ''}
+                        </span>
+                        <MonitorStatusBadge status={m.latest?.status} />
+                      </div>
+                      <p className="text-xs font-mono text-slate-400 mt-0.5 truncate">
+                        {m.target} · {m.test_domain} ({m.record_type}) · every {m.interval_sec}s
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        onClick={() => handleCheckDns(m.id)}
+                        disabled={busyDnsId === m.id}
+                        title={t.monitors.checkNow}
+                        className="p-2 rounded-xl text-slate-400 hover:text-cyan-300 hover:bg-white/5"
+                      >
+                        <RefreshCw className={`w-4 h-4 ${busyDnsId === m.id ? 'animate-spin text-cyan-400' : ''}`} />
+                      </button>
+                      <button
+                        onClick={() => handleToggleDns(m)}
+                        className="p-2 rounded-xl text-slate-400 hover:text-white hover:bg-white/5"
+                      >
+                        {m.enabled ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
+                      </button>
+                      <button
+                        onClick={() => handleDeleteDns(m.id)}
+                        className="p-2 rounded-xl text-slate-400 hover:text-rose-400 hover:bg-rose-500/10"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <DnsSparkline samples={m.history} />
+
+                  <div className="grid grid-cols-4 gap-2 pt-2 border-t border-white/5 text-center">
+                    <div>
+                      <div className="text-[10px] text-slate-500">{t.monitors.uptime24h}</div>
+                      <div className="text-xs font-mono font-semibold text-cyan-300">
+                        {m.uptime_pct != null ? `${m.uptime_pct}%` : '—'}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-slate-500">Latency</div>
+                      <div className="text-xs font-mono font-semibold text-sky-300">
+                        {m.latest?.latency_ms != null ? `${m.latest.latency_ms} ms` : '—'}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-slate-500">RCODE</div>
+                      <div className="text-xs font-mono font-semibold text-emerald-300">
+                        {m.latest?.rcode || (m.latest?.status === 'down' ? 'ERR' : '—')}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-slate-500">Answer</div>
+                      <div className="text-[11px] font-mono text-slate-300 truncate" title={answers.join(', ')}>
+                        {answers[0] || m.latest?.error_message || '—'}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Sub-tab 3: Scheduled Traceroutes */}
       {subTab === 'traceroute' && (
         <div className="space-y-4">
           {showAddTrace && (

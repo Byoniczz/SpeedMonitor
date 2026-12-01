@@ -94,6 +94,9 @@ export function App() {
     es.addEventListener('traceroute:complete', () => {
       setRefreshSignal((n) => n + 1);
     });
+    es.addEventListener('dns_monitor:sample', () => {
+      setRefreshSignal((n) => n + 1);
+    });
 
     return () => es.close();
   }, [authChecked, authenticated, loadDashboard]);

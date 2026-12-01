@@ -107,6 +107,34 @@ db.exec(`
   );
 
   CREATE INDEX IF NOT EXISTS idx_traceroute_runs_job ON traceroute_runs(job_id, created_at DESC);
+
+  CREATE TABLE IF NOT EXISTS dns_monitors (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    protocol TEXT NOT NULL DEFAULT 'udp',
+    target TEXT NOT NULL,
+    port INTEGER NOT NULL DEFAULT 53,
+    sni TEXT,
+    test_domain TEXT NOT NULL DEFAULT 'cloudflare.com',
+    record_type TEXT NOT NULL DEFAULT 'A',
+    interval_sec INTEGER NOT NULL DEFAULT 60,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS dns_monitor_samples (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    monitor_id INTEGER NOT NULL REFERENCES dns_monitors(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL,
+    status TEXT NOT NULL,
+    latency_ms REAL,
+    rcode TEXT,
+    answer_count INTEGER NOT NULL DEFAULT 0,
+    answers_json TEXT,
+    error_message TEXT
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_dns_monitor_samples_lookup ON dns_monitor_samples(monitor_id, created_at DESC);
 `);
 
 export const DEFAULT_SCHEDULE_CONFIG = {
@@ -183,6 +211,17 @@ function initDefaults() {
     db.prepare(
       'INSERT INTO traceroute_jobs (name, host, max_hops, enabled, schedule_json, created_at) VALUES (?, ?, ?, ?, ?, ?)'
     ).run('Cloudflare Route', '1.1.1.1', 20, 1, JSON.stringify(defaultTraceSchedule), new Date().toISOString());
+  }
+
+  const dnsMonCount = db.prepare('SELECT COUNT(*) as c FROM dns_monitors').get().c;
+  if (dnsMonCount === 0) {
+    const now = new Date().toISOString();
+    const insDns = db.prepare(
+      'INSERT INTO dns_monitors (name, protocol, target, port, sni, test_domain, record_type, interval_sec, enabled, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+    );
+    insDns.run('Cloudflare UDP', 'udp', '1.1.1.1', 53, '', 'cloudflare.com', 'A', 60, 1, now);
+    insDns.run('Cloudflare DoT', 'dot', '1.1.1.1', 853, 'cloudflare-dns.com', 'cloudflare.com', 'A', 60, 1, now);
+    insDns.run('Cloudflare DoH', 'doh', 'https://cloudflare-dns.com/dns-query', 443, '', 'cloudflare.com', 'A', 60, 1, now);
   }
 }
 
@@ -343,4 +382,5 @@ export function pruneOldData(retentionDays) {
   db.prepare('DELETE FROM monitor_samples WHERE created_at < ?').run(cutoff);
   db.prepare('DELETE FROM notification_logs WHERE created_at < ?').run(cutoff);
   db.prepare('DELETE FROM traceroute_runs WHERE created_at < ?').run(cutoff);
+  db.prepare('DELETE FROM dns_monitor_samples WHERE created_at < ?').run(cutoff);
 }

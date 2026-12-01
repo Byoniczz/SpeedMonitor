@@ -12,7 +12,9 @@ export function Tools({ lang }: { lang: Lang }) {
   const [port, setPort] = useState(443);
   const [domain, setDomain] = useState('cloudflare.com');
   const [recordType, setRecordType] = useState('A');
+  const [dnsProtocol, setDnsProtocol] = useState<'system' | 'udp' | 'tcp' | 'dot' | 'doh'>('system');
   const [resolverIp, setResolverIp] = useState('1.1.1.1');
+  const [dnsSni, setDnsSni] = useState('');
   const [loading, setLoading] = useState(false);
   const [output, setOutput] = useState<string>('');
   const [error, setError] = useState<string>('');
@@ -34,7 +36,13 @@ export function Tools({ lang }: { lang: Lang }) {
         const res = await api.runTraceroute({ host });
         setOutput(res.output || 'No output');
       } else {
-        const res = await api.runDns({ domain, recordType, resolverIp });
+        const res = await api.runDns({
+          domain,
+          recordType,
+          resolverIp,
+          protocol: dnsProtocol,
+          sni: dnsSni,
+        });
         setOutput(JSON.stringify(res, null, 2));
       }
     } catch (err) {
@@ -140,12 +148,39 @@ export function Tools({ lang }: { lang: Lang }) {
                 </option>
               ))}
             </select>
+            <select
+              value={dnsProtocol}
+              onChange={(e) => {
+                const p = e.target.value as 'system' | 'udp' | 'tcp' | 'dot' | 'doh';
+                setDnsProtocol(p);
+                if (p === 'doh' && !resolverIp.startsWith('http')) {
+                  setResolverIp('https://cloudflare-dns.com/dns-query');
+                } else if (p !== 'doh' && resolverIp.startsWith('http')) {
+                  setResolverIp('1.1.1.1');
+                }
+              }}
+              className="rounded-xl bg-slate-950 border border-white/10 px-3 py-2 text-sm text-white"
+            >
+              <option value="system">System DNS</option>
+              <option value="udp">UDP (:53)</option>
+              <option value="tcp">TCP (:53)</option>
+              <option value="dot">DoT (:853)</option>
+              <option value="doh">DoH (HTTPS)</option>
+            </select>
             <input
               value={resolverIp}
               onChange={(e) => setResolverIp(e.target.value)}
-              placeholder={t.tools.resolver}
-              className="rounded-xl bg-slate-950 border border-white/10 px-3.5 py-2 text-sm text-white font-mono"
+              placeholder={dnsProtocol === 'doh' ? 'https://cloudflare-dns.com/dns-query' : t.tools.resolver}
+              className="sm:col-span-2 rounded-xl bg-slate-950 border border-white/10 px-3.5 py-2 text-sm text-white font-mono"
             />
+            {dnsProtocol === 'dot' && (
+              <input
+                value={dnsSni}
+                onChange={(e) => setDnsSni(e.target.value)}
+                placeholder="TLS SNI (es. cloudflare-dns.com)"
+                className="sm:col-span-2 rounded-xl bg-slate-950 border border-white/10 px-3.5 py-2 text-sm text-white font-mono"
+              />
+            )}
             <button
               type="submit"
               disabled={loading}

@@ -23,6 +23,11 @@ import {
   listTracerouteJobsWithRuns,
   reloadTracerouteSchedules,
 } from '../services/tracerouteScheduler.js';
+import {
+  checkDnsMonitorNow,
+  listDnsMonitorsWithStats,
+  reloadDnsMonitorTimers,
+} from '../services/dnsMonitors.js';
 
 const router = express.Router();
 
@@ -484,6 +489,105 @@ router.get('/traceroutes/runs/:runId', (req, res) => {
   const run = db.prepare('SELECT * FROM traceroute_runs WHERE id = ?').get(runId);
   if (!run) return res.status(404).json({ error: 'Traceroute run not found' });
   res.json({ run });
+});
+
+// Continuous DNS Monitors (UDP / TCP / DoT / DoH)
+router.get('/dns-monitors', (req, res) => {
+  const hours = Math.max(1, Math.min(168, Number(req.query.hours) || 24));
+  res.json({ monitors: listDnsMonitorsWithStats(hours) });
+});
+
+router.post('/dns-monitors', (req, res) => {
+  const {
+    name,
+    protocol = 'udp',
+    target,
+    port,
+    sni = '',
+    test_domain = 'cloudflare.com',
+    record_type = 'A',
+    interval_sec = 60,
+  } = req.body || {};
+
+  const safeProto = ['udp', 'tcp', 'dot', 'doh'].includes(protocol) ? protocol : 'udp';
+  if (!name || !target) {
+    return res.status(400).json({ error: 'Name and target are required' });
+  }
+  if (safeProto === 'doh') {
+    if (!/^https?:\/\/.+/i.test(String(target))) {
+      return res.status(400).json({ error: 'DoH target must be an https:// or http:// URL' });
+    }
+  } else if (!isValidHost(target)) {
+    return res.status(400).json({ error: 'Invalid DNS server host/IP' });
+  }
+  if (!isValidHost(test_domain)) {
+    return res.status(400).json({ error: 'Invalid test domain' });
+  }
+
+  const defaultPort = safeProto === 'dot' ? 853 : safeProto === 'doh' ? 443 : 53;
+  const safePort = Math.max(1, Math.min(65535, Number(port) || defaultPort));
+  const safeInterval = Math.max(15, Math.min(3600, Number(interval_sec) || 60));
+  const safeType = ['A', 'AAAA', 'MX', 'TXT', 'NS', 'CNAME'].includes(record_type) ? record_type : 'A';
+
+  const info = db
+    .prepare(
+      `INSERT INTO dns_monitors (name, protocol, target, port, sni, test_domain, record_type, interval_sec, enabled, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`
+    )
+    .run(
+      String(name).slice(0, 80),
+      safeProto,
+      String(target).trim(),
+      safePort,
+      String(sni || '').trim(),
+      test_domain,
+      safeType,
+      safeInterval,
+      new Date().toISOString()
+    );
+
+  const monitor = db.prepare('SELECT * FROM dns_monitors WHERE id = ?').get(info.lastInsertRowid);
+  reloadDnsMonitorTimers();
+  checkDnsMonitorNow(monitor).catch(() => {});
+  res.status(201).json({ monitor });
+});
+
+router.patch('/dns-monitors/:id', (req, res) => {
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM dns_monitors WHERE id = ?').get(id);
+  if (!existing) return res.status(404).json({ error: 'DNS monitor not found' });
+
+  const body = req.body || {};
+  const enabled = body.enabled != null ? (body.enabled ? 1 : 0) : existing.enabled;
+  const name = body.name ? String(body.name).slice(0, 80) : existing.name;
+  const interval_sec =
+    body.interval_sec != null ? Math.max(15, Math.min(3600, Number(body.interval_sec) || 60)) : existing.interval_sec;
+
+  db.prepare('UPDATE dns_monitors SET name = ?, interval_sec = ?, enabled = ? WHERE id = ?').run(
+    name,
+    interval_sec,
+    enabled,
+    id
+  );
+  reloadDnsMonitorTimers();
+  const updated = db.prepare('SELECT * FROM dns_monitors WHERE id = ?').get(id);
+  res.json({ monitor: updated });
+});
+
+router.delete('/dns-monitors/:id', (req, res) => {
+  const id = Number(req.params.id);
+  const changes = db.prepare('DELETE FROM dns_monitors WHERE id = ?').run(id).changes;
+  if (!changes) return res.status(404).json({ error: 'DNS monitor not found' });
+  reloadDnsMonitorTimers();
+  res.json({ ok: true });
+});
+
+router.post('/dns-monitors/:id/check', async (req, res) => {
+  const id = Number(req.params.id);
+  const monitor = db.prepare('SELECT * FROM dns_monitors WHERE id = ?').get(id);
+  if (!monitor) return res.status(404).json({ error: 'DNS monitor not found' });
+  const sample = await checkDnsMonitorNow(monitor);
+  res.json({ sample });
 });
 
 // Settings & Notifications

@@ -3,6 +3,7 @@ import { promisify } from 'node:util';
 import dns from 'node:dns/promises';
 import { performance } from 'node:perf_hooks';
 import { isValidHost, runIcmpPing, runTcpPing } from './monitors.js';
+import { probeDnsEndpoint } from './dnsMonitors.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -94,12 +95,40 @@ export async function runTracerouteDiagnostic({ host, maxHops = 20 }) {
   }
 }
 
-export async function runDnsDiagnostic({ domain, recordType = 'A', resolverIp = '' }) {
+export async function runDnsDiagnostic({
+  domain,
+  recordType = 'A',
+  resolverIp = '',
+  protocol = 'system',
+  port,
+  sni = '',
+}) {
   if (!isValidHost(domain)) {
     throw new Error('Invalid domain name');
   }
   const allowedTypes = ['A', 'AAAA', 'MX', 'TXT', 'NS', 'CNAME'];
   const type = allowedTypes.includes(recordType) ? recordType : 'A';
+
+  if (['udp', 'tcp', 'dot', 'doh'].includes(protocol)) {
+    if (!resolverIp) throw new Error('Resolver host or DoH URL is required');
+    const res = await probeDnsEndpoint({
+      protocol,
+      target: resolverIp,
+      port,
+      sni,
+      domain,
+      recordType: type,
+    });
+    return {
+      domain,
+      recordType: type,
+      protocol,
+      resolver: resolverIp,
+      durationMs: res.latency_ms,
+      rcode: res.rcode,
+      records: res.answers,
+    };
+  }
 
   const resolver = new dns.Resolver();
   if (resolverIp) {
@@ -112,6 +141,7 @@ export async function runDnsDiagnostic({ domain, recordType = 'A', resolverIp = 
   return {
     domain,
     recordType: type,
+    protocol: 'system',
     resolver: resolverIp || 'system',
     durationMs: Number((performance.now() - t0).toFixed(2)),
     records,

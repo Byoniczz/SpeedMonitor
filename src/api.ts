@@ -2,6 +2,7 @@ import type {
   AppSettings,
   Capabilities,
   DashboardData,
+  DnsMonitorItem,
   FavoriteServer,
   MonitorItem,
   OoklaServer,
@@ -94,11 +95,26 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  runDns: (body: { domain: string; recordType: string; resolverIp?: string }) =>
-    request<{ domain: string; recordType: string; resolver: string; durationMs: number; records: unknown[] }>(
+  runDns: (body: {
+    domain: string;
+    recordType: string;
+    resolverIp?: string;
+    protocol?: string;
+    port?: number;
+    sni?: string;
+  }) =>
+    request<{ domain: string; recordType: string; protocol?: string; resolver: string; durationMs: number; rcode?: string; records: unknown[] }>(
       '/api/diagnostics/dns',
       { method: 'POST', body: JSON.stringify(body) }
     ),
+
+  getDnsMonitors: (hours = 24) => request<{ monitors: DnsMonitorItem[] }>(`/api/dns-monitors?hours=${hours}`),
+  createDnsMonitor: (body: Partial<DnsMonitorItem>) =>
+    request<{ monitor: DnsMonitorItem }>('/api/dns-monitors', { method: 'POST', body: JSON.stringify(body) }),
+  updateDnsMonitor: (id: number, body: Partial<DnsMonitorItem>) =>
+    request<{ monitor: DnsMonitorItem }>(`/api/dns-monitors/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteDnsMonitor: (id: number) => request<{ ok: boolean }>(`/api/dns-monitors/${id}`, { method: 'DELETE' }),
+  checkDnsMonitor: (id: number) => request<{ sample: unknown }>(`/api/dns-monitors/${id}/check`, { method: 'POST' }),
 
   previewSchedule: (scheduleConfig: ScheduleConfig) =>
     request<{ valid: boolean; error?: string; nextRuns: string[] }>('/api/schedule/preview', {

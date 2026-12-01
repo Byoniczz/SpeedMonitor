@@ -179,6 +179,39 @@ export interface TracerouteJob {
   recentRuns: TracerouteRun[];
 }
 
+export type DnsProtocol = 'udp' | 'tcp' | 'dot' | 'doh';
+
+export interface DnsMonitorSample {
+  id: number;
+  monitor_id: number;
+  created_at: string;
+  status: 'up' | 'degraded' | 'down';
+  latency_ms: number | null;
+  rcode: string | null;
+  answer_count: number;
+  answers_json?: string;
+  error_message?: string | null;
+}
+
+export interface DnsMonitorItem {
+  id: number;
+  name: string;
+  protocol: DnsProtocol;
+  target: string;
+  port: number;
+  sni?: string;
+  test_domain: string;
+  record_type: string;
+  interval_sec: number;
+  enabled: boolean;
+  created_at: string;
+  latest: DnsMonitorSample | null;
+  uptime_pct: number | null;
+  avg_ms: number | null;
+  samples_count: number;
+  history: DnsMonitorSample[];
+}
+
 export interface DashboardData {
   stats: {
     count: number;
