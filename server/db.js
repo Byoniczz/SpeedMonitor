@@ -190,44 +190,56 @@ function initDefaults() {
     insertSetting.run(k, JSON.stringify(v));
   }
 
-  const monitorCount = db.prepare('SELECT COUNT(*) as c FROM monitors').get().c;
-  if (monitorCount === 0) {
-    const now = new Date().toISOString();
-    const insertMon = db.prepare(
-      'INSERT INTO monitors (name, host, type, port, interval_sec, packet_count, enabled, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-    );
-    insertMon.run('Cloudflare DNS', '1.1.1.1', 'icmp', 443, 60, 5, 1, now);
-    insertMon.run('Google DNS', '8.8.8.8', 'icmp', 443, 60, 5, 1, now);
+  const hasSeededMonitors = db.prepare("SELECT value FROM settings WHERE key = '_seeded_monitors'").get();
+  if (!hasSeededMonitors) {
+    const monitorCount = db.prepare('SELECT COUNT(*) as c FROM monitors').get().c;
+    if (monitorCount === 0) {
+      const now = new Date().toISOString();
+      const insertMon = db.prepare(
+        'INSERT INTO monitors (name, host, type, port, interval_sec, packet_count, enabled, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+      );
+      insertMon.run('Cloudflare DNS', '1.1.1.1', 'icmp', 443, 60, 5, 1, now);
+      insertMon.run('Google DNS', '8.8.8.8', 'icmp', 443, 60, 5, 1, now);
+    }
+    insertSetting.run('_seeded_monitors', 'true');
   }
 
-  const traceCount = db.prepare('SELECT COUNT(*) as c FROM traceroute_jobs').get().c;
-  if (traceCount === 0) {
-    const defaultTraceSchedule = {
-      ...DEFAULT_SCHEDULE_CONFIG,
-      mode: 'interval',
-      intervalValue: 6,
-      intervalUnit: 'hours',
-    };
-    db.prepare(
-      'INSERT INTO traceroute_jobs (name, host, max_hops, enabled, schedule_json, created_at) VALUES (?, ?, ?, ?, ?, ?)'
-    ).run('Cloudflare Route', '1.1.1.1', 20, 1, JSON.stringify(defaultTraceSchedule), new Date().toISOString());
+  const hasSeededTraces = db.prepare("SELECT value FROM settings WHERE key = '_seeded_traceroutes'").get();
+  if (!hasSeededTraces) {
+    const traceCount = db.prepare('SELECT COUNT(*) as c FROM traceroute_jobs').get().c;
+    if (traceCount === 0) {
+      const defaultTraceSchedule = {
+        ...DEFAULT_SCHEDULE_CONFIG,
+        mode: 'interval',
+        intervalValue: 6,
+        intervalUnit: 'hours',
+      };
+      db.prepare(
+        'INSERT INTO traceroute_jobs (name, host, max_hops, enabled, schedule_json, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+      ).run('Cloudflare Route', '1.1.1.1', 20, 1, JSON.stringify(defaultTraceSchedule), new Date().toISOString());
+    }
+    insertSetting.run('_seeded_traceroutes', 'true');
   }
 
-  const dnsMonCount = db.prepare('SELECT COUNT(*) as c FROM dns_monitors').get().c;
-  if (dnsMonCount === 0) {
-    const now = new Date().toISOString();
-    const insDns = db.prepare(
-      'INSERT INTO dns_monitors (name, protocol, target, port, sni, test_domain, record_type, interval_sec, enabled, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-    );
-    insDns.run('Cloudflare UDP', 'udp', '1.1.1.1', 53, '', 'cloudflare.com', 'A', 300, 1, now);
-    insDns.run('Cloudflare DoT', 'dot', '1.1.1.1', 853, 'cloudflare-dns.com', 'cloudflare.com', 'A', 300, 1, now);
-    insDns.run('Cloudflare DoH', 'doh', 'https://cloudflare-dns.com/dns-query', 443, '', 'cloudflare.com', 'A', 300, 1, now);
-    insDns.run('Google UDP', 'udp', '8.8.8.8', 53, '', 'google.com', 'A', 300, 1, now);
-    insDns.run('Google DoT', 'dot', '8.8.8.8', 853, 'dns.google', 'google.com', 'A', 300, 1, now);
-    insDns.run('Google DoH', 'doh', 'https://dns.google/dns-query', 443, '', 'google.com', 'A', 300, 1, now);
-    insDns.run('Quad9 UDP', 'udp', '9.9.9.9', 53, '', 'quad9.net', 'A', 300, 1, now);
-    insDns.run('Quad9 DoT', 'dot', '9.9.9.9', 853, 'dns.quad9.net', 'quad9.net', 'A', 300, 1, now);
-    insDns.run('Quad9 DoH', 'doh', 'https://dns.quad9.net/dns-query', 443, '', 'quad9.net', 'A', 300, 1, now);
+  const hasSeededDns = db.prepare("SELECT value FROM settings WHERE key = '_seeded_dns_monitors'").get();
+  if (!hasSeededDns) {
+    const dnsMonCount = db.prepare('SELECT COUNT(*) as c FROM dns_monitors').get().c;
+    if (dnsMonCount === 0) {
+      const now = new Date().toISOString();
+      const insDns = db.prepare(
+        'INSERT INTO dns_monitors (name, protocol, target, port, sni, test_domain, record_type, interval_sec, enabled, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+      );
+      insDns.run('Cloudflare UDP', 'udp', '1.1.1.1', 53, '', 'cloudflare.com', 'A', 300, 1, now);
+      insDns.run('Cloudflare DoT', 'dot', '1.1.1.1', 853, 'cloudflare-dns.com', 'cloudflare.com', 'A', 300, 1, now);
+      insDns.run('Cloudflare DoH', 'doh', 'https://cloudflare-dns.com/dns-query', 443, '', 'cloudflare.com', 'A', 300, 1, now);
+      insDns.run('Google UDP', 'udp', '8.8.8.8', 53, '', 'google.com', 'A', 300, 1, now);
+      insDns.run('Google DoT', 'dot', '8.8.8.8', 853, 'dns.google', 'google.com', 'A', 300, 1, now);
+      insDns.run('Google DoH', 'doh', 'https://dns.google/dns-query', 443, '', 'google.com', 'A', 300, 1, now);
+      insDns.run('Quad9 UDP', 'udp', '9.9.9.9', 53, '', 'quad9.net', 'A', 300, 1, now);
+      insDns.run('Quad9 DoT', 'dot', '9.9.9.9', 853, 'dns.quad9.net', 'quad9.net', 'A', 300, 1, now);
+      insDns.run('Quad9 DoH', 'doh', 'https://dns.quad9.net/dns-query', 443, '', 'quad9.net', 'A', 300, 1, now);
+    }
+    insertSetting.run('_seeded_dns_monitors', 'true');
   }
 }
 
@@ -237,6 +249,7 @@ export function getAllSettings() {
   const rows = db.prepare('SELECT key, value FROM settings').all();
   const result = structuredClone(DEFAULT_SETTINGS);
   for (const row of rows) {
+    if (!(row.key in DEFAULT_SETTINGS)) continue;
     try {
       const parsed = JSON.parse(row.value);
       if (typeof result[row.key] === 'object' && result[row.key] !== null && !Array.isArray(result[row.key])) {
