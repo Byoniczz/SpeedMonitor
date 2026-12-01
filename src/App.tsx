@@ -146,7 +146,7 @@ export function App() {
             required
             value={password}
             onChange={(e) => setPassword(e.target.value)}
-            placeholder={t.auth.password}
+            placeholder={t.auth.fieldLabel}
             className="w-full rounded-xl bg-slate-950 border border-white/10 px-3.5 py-2.5 text-sm text-white"
           />
           {authError && <div className="text-xs text-rose-400 text-center">{authError}</div>}

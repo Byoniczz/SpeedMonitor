@@ -26,7 +26,9 @@ import {
 
 const router = express.Router();
 
-const SESSION_SECRET = crypto.createHash('sha256').update(config.authPassword || 'no-auth').digest('hex');
+const SESSION_KEY = config.authPassword
+  ? crypto.createHash('sha256').update(config.authPassword).digest('hex')
+  : crypto.randomBytes(32).toString('hex');
 
 function parseCookies(req) {
   const header = req.headers.cookie || '';
@@ -43,14 +45,14 @@ function parseCookies(req) {
 function signToken() {
   const exp = Date.now() + 7 * 86400 * 1000;
   const payload = String(exp);
-  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('hex');
+  const sig = crypto.createHmac('sha256', SESSION_KEY).update(payload).digest('hex');
   return `${payload}.${sig}`;
 }
 
 function verifyToken(token) {
   if (!token || !token.includes('.')) return false;
   const [payload, sig] = token.split('.');
-  const expected = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('hex');
+  const expected = crypto.createHmac('sha256', SESSION_KEY).update(payload).digest('hex');
   if (sig.length !== expected.length) return false;
   if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return false;
   return Number(payload) > Date.now();

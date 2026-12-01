@@ -162,7 +162,7 @@ export const translations = {
     auth: {
       title: 'Accesso SpeedMonitor',
       subtitle: 'Inserisci la password configurata in AUTH_PASSWORD',
-      password: 'Password',
+      fieldLabel: 'Password',
       login: 'Accedi',
       logout: 'Esci',
       invalid: 'Password non valida',
@@ -329,7 +329,7 @@ export const translations = {
     auth: {
       title: 'SpeedMonitor Login',
       subtitle: 'Enter the password configured in AUTH_PASSWORD',
-      password: 'Password',
+      fieldLabel: 'Password',
       login: 'Sign In',
       logout: 'Sign Out',
       invalid: 'Invalid password',
