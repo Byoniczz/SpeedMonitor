@@ -1,0 +1,19 @@
+[Unit]
+Description=SpeedMonitor - Network Speedtest & Latency Telemetry
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=speedmonitor
+Group=speedmonitor
+WorkingDirectory=/opt/speedmonitor
+EnvironmentFile=/etc/speedmonitor/env
+ExecStart=/usr/bin/node /opt/speedmonitor/server/index.js
+Restart=always
+RestartSec=5
+AmbientCapabilities=CAP_NET_RAW
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,22 @@
+services:
+  speedmonitor:
+    build: .
+    container_name: speedmonitor
+    restart: unless-stopped
+    ports:
+      # Modifica HOST_PORT nelle variabili ambiente di Portainer se desideri un'altra porta (default: 3006)
+      - "${HOST_PORT:-3006}:3000"
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+      - DATA_DIR=/app/data
+      # Opzionale: imposta una password per proteggere la dashboard
+      - AUTH_PASSWORD=${AUTH_PASSWORD:-}
+    volumes:
+      # Cartella fisica sul tuo server host per salvare il database SQLite speedmonitor.db
+      - ${DATA_PATH:-/docker/speedmonitor}:/app/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

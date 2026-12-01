@@ -1,0 +1,293 @@
+import { DatabaseSync } from 'node:sqlite';
+import fs from 'node:fs';
+import path from 'node:path';
+import { config } from './config.js';
+
+fs.mkdirSync(config.dataDir, { recursive: true });
+const dbPath = path.join(config.dataDir, 'speedmonitor.db');
+
+export const db = new DatabaseSync(dbPath);
+db.exec('PRAGMA journal_mode = WAL;');
+db.exec('PRAGMA foreign_keys = ON;');
+
+db.exec(`
+  CREATE TABLE IF NOT EXISTS speedtests (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at TEXT NOT NULL,
+    engine TEXT NOT NULL,
+    status TEXT NOT NULL,
+    trigger_type TEXT NOT NULL DEFAULT 'manual',
+    download_mbps REAL,
+    upload_mbps REAL,
+    ping_ms REAL,
+    jitter_ms REAL,
+    packet_loss REAL,
+    download_bytes INTEGER,
+    upload_bytes INTEGER,
+    duration_ms INTEGER,
+    server_id TEXT,
+    server_name TEXT,
+    server_location TEXT,
+    server_country TEXT,
+    isp TEXT,
+    external_ip TEXT,
+    interface_name TEXT,
+    result_url TEXT,
+    error_message TEXT,
+    raw_json TEXT
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_speedtests_created ON speedtests(created_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_speedtests_engine ON speedtests(engine);
+
+  CREATE TABLE IF NOT EXISTS monitors (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    host TEXT NOT NULL,
+    type TEXT NOT NULL DEFAULT 'icmp',
+    port INTEGER NOT NULL DEFAULT 443,
+    interval_sec INTEGER NOT NULL DEFAULT 60,
+    packet_count INTEGER NOT NULL DEFAULT 5,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS monitor_samples (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    monitor_id INTEGER NOT NULL REFERENCES monitors(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL,
+    status TEXT NOT NULL,
+    packet_loss REAL NOT NULL,
+    min_ms REAL,
+    avg_ms REAL,
+    max_ms REAL,
+    jitter_ms REAL,
+    error_message TEXT
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_monitor_samples_lookup ON monitor_samples(monitor_id, created_at DESC);
+
+  CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS notification_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at TEXT NOT NULL,
+    channel TEXT NOT NULL,
+    event TEXT NOT NULL,
+    message TEXT NOT NULL,
+    status TEXT NOT NULL,
+    error_message TEXT
+  );
+`);
+
+export const DEFAULT_SETTINGS = {
+  engine: 'ookla',
+  ooklaServerId: '',
+  librespeedServerId: '',
+  iperf3Host: '',
+  iperf3Port: 5201,
+  scheduleEnabled: true,
+  scheduleCron: '0 * * * *',
+  retentionDays: 90,
+  language: 'it',
+  thresholds: {
+    enabled: false,
+    minDownloadMbps: 100,
+    minUploadMbps: 20,
+    maxPingMs: 60,
+    maxPacketLoss: 2,
+  },
+  notifications: {
+    discordWebhook: '',
+    slackWebhook: '',
+    telegramBotToken: '',
+    telegramChatId: '',
+    ntfyUrl: '',
+    ntfyTopic: '',
+    gotifyUrl: '',
+    gotifyToken: '',
+    customWebhook: '',
+    notifyOnSuccess: false,
+    notifyOnThreshold: true,
+    notifyOnFailure: true,
+    notifyOnMonitorDown: true,
+  },
+};
+
+function initDefaults() {
+  const insertSetting = db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');
+  for (const [k, v] of Object.entries(DEFAULT_SETTINGS)) {
+    insertSetting.run(k, JSON.stringify(v));
+  }
+
+  const monitorCount = db.prepare('SELECT COUNT(*) as c FROM monitors').get().c;
+  if (monitorCount === 0) {
+    const now = new Date().toISOString();
+    const insertMon = db.prepare(
+      'INSERT INTO monitors (name, host, type, port, interval_sec, packet_count, enabled, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+    );
+    insertMon.run('Cloudflare DNS', '1.1.1.1', 'icmp', 443, 60, 5, 1, now);
+    insertMon.run('Google DNS', '8.8.8.8', 'icmp', 443, 60, 5, 1, now);
+  }
+}
+
+initDefaults();
+
+export function getAllSettings() {
+  const rows = db.prepare('SELECT key, value FROM settings').all();
+  const result = structuredClone(DEFAULT_SETTINGS);
+  for (const row of rows) {
+    try {
+      const parsed = JSON.parse(row.value);
+      if (typeof result[row.key] === 'object' && result[row.key] !== null && !Array.isArray(result[row.key])) {
+        result[row.key] = { ...result[row.key], ...parsed };
+      } else {
+        result[row.key] = parsed;
+      }
+    } catch {
+      // ignore malformed
+    }
+  }
+  return result;
+}
+
+export function updateSettings(partial) {
+  const current = getAllSettings();
+  const upsert = db.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
+  for (const [k, v] of Object.entries(partial)) {
+    if (!(k in DEFAULT_SETTINGS)) continue;
+    let merged = v;
+    if (typeof DEFAULT_SETTINGS[k] === 'object' && DEFAULT_SETTINGS[k] !== null && !Array.isArray(DEFAULT_SETTINGS[k])) {
+      merged = { ...current[k], ...v };
+    }
+    upsert.run(k, JSON.stringify(merged));
+  }
+  return getAllSettings();
+}
+
+export function insertSpeedtest(entry) {
+  const stmt = db.prepare(`
+    INSERT INTO speedtests (
+      created_at, engine, status, trigger_type,
+      download_mbps, upload_mbps, ping_ms, jitter_ms, packet_loss,
+      download_bytes, upload_bytes, duration_ms,
+      server_id, server_name, server_location, server_country,
+      isp, external_ip, interface_name, result_url, error_message, raw_json
+    ) VALUES (
+      ?, ?, ?, ?,
+      ?, ?, ?, ?, ?,
+      ?, ?, ?,
+      ?, ?, ?, ?,
+      ?, ?, ?, ?, ?, ?
+    )
+  `);
+  const info = stmt.run(
+    entry.created_at ?? new Date().toISOString(),
+    entry.engine,
+    entry.status,
+    entry.trigger_type ?? 'manual',
+    entry.download_mbps ?? null,
+    entry.upload_mbps ?? null,
+    entry.ping_ms ?? null,
+    entry.jitter_ms ?? null,
+    entry.packet_loss ?? null,
+    entry.download_bytes ?? null,
+    entry.upload_bytes ?? null,
+    entry.duration_ms ?? null,
+    entry.server_id ?? null,
+    entry.server_name ?? null,
+    entry.server_location ?? null,
+    entry.server_country ?? null,
+    entry.isp ?? null,
+    entry.external_ip ?? null,
+    entry.interface_name ?? null,
+    entry.result_url ?? null,
+    entry.error_message ?? null,
+    entry.raw_json ?? null
+  );
+  return db.prepare('SELECT * FROM speedtests WHERE id = ?').get(info.lastInsertRowid);
+}
+
+export function listSpeedtests({ limit = 100, offset = 0, engine, status, sinceIso } = {}) {
+  const clauses = [];
+  const params = [];
+  if (engine && engine !== 'all') {
+    clauses.push('engine = ?');
+    params.push(engine);
+  }
+  if (status && status !== 'all') {
+    clauses.push('status = ?');
+    params.push(status);
+  }
+  if (sinceIso) {
+    clauses.push('created_at >= ?');
+    params.push(sinceIso);
+  }
+  const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+  const items = db
+    .prepare(`SELECT id, created_at, engine, status, trigger_type, download_mbps, upload_mbps, ping_ms, jitter_ms, packet_loss, download_bytes, upload_bytes, duration_ms, server_id, server_name, server_location, server_country, isp, external_ip, interface_name, result_url, error_message FROM speedtests ${where} ORDER BY created_at DESC LIMIT ? OFFSET ?`)
+    .all(...params, limit, offset);
+  const total = db.prepare(`SELECT COUNT(*) as c FROM speedtests ${where}`).get(...params).c;
+  return { items, total };
+}
+
+export function getSpeedtestById(id) {
+  return db.prepare('SELECT * FROM speedtests WHERE id = ?').get(id);
+}
+
+export function deleteSpeedtest(id) {
+  return db.prepare('DELETE FROM speedtests WHERE id = ?').run(id).changes > 0;
+}
+
+export function getSpeedtestStats(sinceIso, engine) {
+  const clauses = ["status = 'success'"];
+  const params = [];
+  if (sinceIso) {
+    clauses.push('created_at >= ?');
+    params.push(sinceIso);
+  }
+  if (engine && engine !== 'all') {
+    clauses.push('engine = ?');
+    params.push(engine);
+  }
+  const where = `WHERE ${clauses.join(' AND ')}`;
+  const agg = db.prepare(`
+    SELECT
+      COUNT(*) as count,
+      AVG(download_mbps) as avg_download,
+      MIN(download_mbps) as min_download,
+      MAX(download_mbps) as max_download,
+      AVG(upload_mbps) as avg_upload,
+      MIN(upload_mbps) as min_upload,
+      MAX(upload_mbps) as max_upload,
+      AVG(ping_ms) as avg_ping,
+      MIN(ping_ms) as min_ping,
+      MAX(ping_ms) as max_ping,
+      AVG(jitter_ms) as avg_jitter,
+      AVG(packet_loss) as avg_packet_loss
+    FROM speedtests ${where}
+  `).get(...params);
+
+  const totalAll = db.prepare(`SELECT COUNT(*) as c FROM speedtests ${sinceIso ? 'WHERE created_at >= ?' : ''}`).get(...(sinceIso ? [sinceIso] : [])).c;
+  const latest = db.prepare('SELECT * FROM speedtests ORDER BY created_at DESC LIMIT 1').get();
+  const previousSuccess = db.prepare("SELECT * FROM speedtests WHERE status = 'success' ORDER BY created_at DESC LIMIT 1 OFFSET 1").get();
+
+  return {
+    ...agg,
+    total_runs: totalAll,
+    success_rate: totalAll > 0 ? Number(((agg.count / totalAll) * 100).toFixed(1)) : 100,
+    latest,
+    previous_success: previousSuccess,
+  };
+}
+
+export function pruneOldData(retentionDays) {
+  if (!retentionDays || retentionDays <= 0) return;
+  const cutoff = new Date(Date.now() - retentionDays * 86400 * 1000).toISOString();
+  db.prepare('DELETE FROM speedtests WHERE created_at < ?').run(cutoff);
+  db.prepare('DELETE FROM monitor_samples WHERE created_at < ?').run(cutoff);
+  db.prepare('DELETE FROM notification_logs WHERE created_at < ?').run(cutoff);
+}

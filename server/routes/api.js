@@ -1,0 +1,374 @@
+import express from 'express';
+import crypto from 'node:crypto';
+import { config } from '../config.js';
+import {
+  db,
+  deleteSpeedtest,
+  getAllSettings,
+  getSpeedtestById,
+  getSpeedtestStats,
+  listSpeedtests,
+  pruneOldData,
+  updateSettings,
+} from '../db.js';
+import { detectCapabilities, listOoklaServers } from '../engines/index.js';
+import { executeSpeedtest, getNextRunIso, getRunState, reloadScheduler } from '../services/scheduler.js';
+import { checkMonitorNow, isValidHost, listMonitorsWithStats, reloadMonitorTimers } from '../services/monitors.js';
+import { dispatchNotification, listNotificationLogs } from '../services/notifier.js';
+import { runDnsDiagnostic, runPingDiagnostic, runTracerouteDiagnostic } from '../services/diagnostics.js';
+import { addSseClient } from '../services/sse.js';
+
+const router = express.Router();
+
+const SESSION_SECRET = crypto.createHash('sha256').update(config.authPassword || 'no-auth').digest('hex');
+
+function parseCookies(req) {
+  const header = req.headers.cookie || '';
+  const map = {};
+  for (const part of header.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx > 0) {
+      map[part.slice(0, idx).trim()] = decodeURIComponent(part.slice(idx + 1).trim());
+    }
+  }
+  return map;
+}
+
+function signToken() {
+  const exp = Date.now() + 7 * 86400 * 1000;
+  const payload = String(exp);
+  const sig = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('hex');
+  return `${payload}.${sig}`;
+}
+
+function verifyToken(token) {
+  if (!token || !token.includes('.')) return false;
+  const [payload, sig] = token.split('.');
+  const expected = crypto.createHmac('sha256', SESSION_SECRET).update(payload).digest('hex');
+  if (sig.length !== expected.length) return false;
+  if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return false;
+  return Number(payload) > Date.now();
+}
+
+function rangeToSinceIso(range) {
+  const now = Date.now();
+  const hoursMap = { '24h': 24, '7d': 24 * 7, '30d': 24 * 30, '90d': 24 * 90 };
+  const hours = hoursMap[range];
+  return hours ? new Date(now - hours * 3600 * 1000).toISOString() : null;
+}
+
+// Public health & auth endpoints
+router.get('/health', (_req, res) => {
+  res.json({ ok: true, time: new Date().toISOString(), running: Boolean(getRunState()) });
+});
+
+router.get('/auth/status', (req, res) => {
+  if (!config.authPassword) {
+    return res.json({ authRequired: false, authenticated: true });
+  }
+  const cookies = parseCookies(req);
+  res.json({
+    authRequired: true,
+    authenticated: verifyToken(cookies.sm_session),
+  });
+});
+
+router.post('/auth/login', (req, res) => {
+  if (!config.authPassword) {
+    return res.json({ ok: true });
+  }
+  const { password } = req.body || {};
+  if (typeof password !== 'string' || password !== config.authPassword) {
+    return res.status(401).json({ error: 'Invalid password' });
+  }
+  const token = signToken();
+  res.setHeader(
+    'Set-Cookie',
+    `sm_session=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${7 * 86400}`
+  );
+  res.json({ ok: true });
+});
+
+router.post('/auth/logout', (_req, res) => {
+  res.setHeader('Set-Cookie', 'sm_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0');
+  res.json({ ok: true });
+});
+
+// Auth gate for all remaining /api endpoints when AUTH_PASSWORD is set
+router.use((req, res, next) => {
+  if (!config.authPassword) return next();
+  const cookies = parseCookies(req);
+  if (verifyToken(cookies.sm_session)) return next();
+  return res.status(401).json({ error: 'Unauthorized' });
+});
+
+// SSE real-time stream
+router.get('/events', (_req, res) => {
+  addSseClient(res);
+});
+
+// Dashboard overview
+router.get('/dashboard', (req, res) => {
+  const range = String(req.query.range || '7d');
+  const engine = String(req.query.engine || 'all');
+  const sinceIso = rangeToSinceIso(range);
+
+  const stats = getSpeedtestStats(sinceIso, engine);
+  const clauses = ["status = 'success'"];
+  const params = [];
+  if (sinceIso) {
+    clauses.push('created_at >= ?');
+    params.push(sinceIso);
+  }
+  if (engine && engine !== 'all') {
+    clauses.push('engine = ?');
+    params.push(engine);
+  }
+  const chartPoints = db
+    .prepare(
+      `SELECT id, created_at, engine, download_mbps, upload_mbps, ping_ms, jitter_ms, packet_loss, server_name
+       FROM speedtests
+       WHERE ${clauses.join(' AND ')}
+       ORDER BY created_at ASC
+       LIMIT 500`
+    )
+    .all(...params);
+
+  const monitors = listMonitorsWithStats(24);
+  const settings = getAllSettings();
+
+  res.json({
+    stats,
+    chartPoints,
+    monitors,
+    currentRun: getRunState(),
+    nextRun: getNextRunIso(),
+    thresholds: settings.thresholds,
+    activeEngine: settings.engine,
+  });
+});
+
+// Speedtests CRUD & runner
+router.get('/speedtests', (req, res) => {
+  const limit = Math.min(200, Math.max(1, Number(req.query.limit) || 50));
+  const offset = Math.max(0, Number(req.query.offset) || 0);
+  const engine = req.query.engine ? String(req.query.engine) : 'all';
+  const status = req.query.status ? String(req.query.status) : 'all';
+  const sinceIso = req.query.range ? rangeToSinceIso(String(req.query.range)) : null;
+
+  res.json(listSpeedtests({ limit, offset, engine, status, sinceIso }));
+});
+
+router.get('/speedtests/export', (req, res) => {
+  const format = String(req.query.format || 'csv').toLowerCase();
+  const { items } = listSpeedtests({ limit: 5000, offset: 0 });
+
+  if (format === 'json') {
+    res.setHeader('Content-Disposition', 'attachment; filename="speedmonitor-export.json"');
+    return res.json(items);
+  }
+
+  const cols = [
+    'id',
+    'created_at',
+    'engine',
+    'status',
+    'trigger_type',
+    'download_mbps',
+    'upload_mbps',
+    'ping_ms',
+    'jitter_ms',
+    'packet_loss',
+    'server_name',
+    'server_location',
+    'isp',
+    'external_ip',
+    'result_url',
+    'error_message',
+  ];
+  const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const lines = [cols.join(','), ...items.map((row) => cols.map((c) => esc(row[c])).join(','))];
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', 'attachment; filename="speedmonitor-export.csv"');
+  res.send(lines.join('\n'));
+});
+
+router.get('/speedtests/:id', (req, res) => {
+  const item = getSpeedtestById(Number(req.params.id));
+  if (!item) return res.status(404).json({ error: 'Speedtest not found' });
+  res.json(item);
+});
+
+router.delete('/speedtests/:id', (req, res) => {
+  const ok = deleteSpeedtest(Number(req.params.id));
+  if (!ok) return res.status(404).json({ error: 'Speedtest not found' });
+  res.json({ ok: true });
+});
+
+router.post('/speedtests/run', async (req, res) => {
+  const engine = req.body?.engine ? String(req.body.engine) : undefined;
+  if (getRunState()) {
+    return res.status(409).json({ error: 'A speedtest is already running', currentRun: getRunState() });
+  }
+  // Fire and return immediately; live updates flow over SSE
+  executeSpeedtest({ trigger: 'manual', engine }).catch(() => {});
+  res.status(202).json({ started: true });
+});
+
+// Engine capabilities & servers
+router.get('/engines/capabilities', async (_req, res) => {
+  const caps = await detectCapabilities();
+  res.json(caps);
+});
+
+router.get('/engines/ookla/servers', async (_req, res) => {
+  try {
+    const servers = await listOoklaServers();
+    res.json({ servers });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// Continuous Packet Loss / Latency Monitors
+router.get('/monitors', (req, res) => {
+  const hours = Math.max(1, Math.min(168, Number(req.query.hours) || 24));
+  res.json({ monitors: listMonitorsWithStats(hours) });
+});
+
+router.post('/monitors', (req, res) => {
+  const { name, host, type = 'icmp', port = 443, interval_sec = 60, packet_count = 5 } = req.body || {};
+  if (!name || !isValidHost(host)) {
+    return res.status(400).json({ error: 'Valid name and host are required' });
+  }
+  const safeType = type === 'tcp' ? 'tcp' : 'icmp';
+  const safePort = Math.max(1, Math.min(65535, Number(port) || 443));
+  const safeInterval = Math.max(15, Math.min(3600, Number(interval_sec) || 60));
+  const safeCount = Math.max(1, Math.min(20, Number(packet_count) || 5));
+
+  const info = db
+    .prepare(
+      'INSERT INTO monitors (name, host, type, port, interval_sec, packet_count, enabled, created_at) VALUES (?, ?, ?, ?, ?, ?, 1, ?)'
+    )
+    .run(String(name).slice(0, 80), host, safeType, safePort, safeInterval, safeCount, new Date().toISOString());
+
+  const monitor = db.prepare('SELECT * FROM monitors WHERE id = ?').get(info.lastInsertRowid);
+  reloadMonitorTimers();
+  checkMonitorNow(monitor).catch(() => {});
+  res.status(201).json({ monitor });
+});
+
+router.patch('/monitors/:id', (req, res) => {
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM monitors WHERE id = ?').get(id);
+  if (!existing) return res.status(404).json({ error: 'Monitor not found' });
+
+  const body = req.body || {};
+  const name = body.name ? String(body.name).slice(0, 80) : existing.name;
+  const host = body.host ? body.host : existing.host;
+  if (!isValidHost(host)) return res.status(400).json({ error: 'Invalid host' });
+  const type = body.type ? (body.type === 'tcp' ? 'tcp' : 'icmp') : existing.type;
+  const port = body.port != null ? Math.max(1, Math.min(65535, Number(body.port) || 443)) : existing.port;
+  const interval_sec =
+    body.interval_sec != null ? Math.max(15, Math.min(3600, Number(body.interval_sec) || 60)) : existing.interval_sec;
+  const packet_count =
+    body.packet_count != null ? Math.max(1, Math.min(20, Number(body.packet_count) || 5)) : existing.packet_count;
+  const enabled = body.enabled != null ? (body.enabled ? 1 : 0) : existing.enabled;
+
+  db.prepare(
+    'UPDATE monitors SET name = ?, host = ?, type = ?, port = ?, interval_sec = ?, packet_count = ?, enabled = ? WHERE id = ?'
+  ).run(name, host, type, port, interval_sec, packet_count, enabled, id);
+
+  reloadMonitorTimers();
+  const updated = db.prepare('SELECT * FROM monitors WHERE id = ?').get(id);
+  res.json({ monitor: updated });
+});
+
+router.delete('/monitors/:id', (req, res) => {
+  const id = Number(req.params.id);
+  const changes = db.prepare('DELETE FROM monitors WHERE id = ?').run(id).changes;
+  if (!changes) return res.status(404).json({ error: 'Monitor not found' });
+  reloadMonitorTimers();
+  res.json({ ok: true });
+});
+
+router.post('/monitors/:id/check', async (req, res) => {
+  const id = Number(req.params.id);
+  const monitor = db.prepare('SELECT * FROM monitors WHERE id = ?').get(id);
+  if (!monitor) return res.status(404).json({ error: 'Monitor not found' });
+  const sample = await checkMonitorNow(monitor);
+  res.json({ sample });
+});
+
+router.get('/monitors/:id/samples', (req, res) => {
+  const id = Number(req.params.id);
+  const limit = Math.min(500, Math.max(10, Number(req.query.limit) || 120));
+  const samples = db
+    .prepare('SELECT * FROM monitor_samples WHERE monitor_id = ? ORDER BY created_at DESC LIMIT ?')
+    .all(id, limit)
+    .reverse();
+  res.json({ samples });
+});
+
+// Network Diagnostics Tools
+router.post('/diagnostics/ping', async (req, res) => {
+  try {
+    const data = await runPingDiagnostic(req.body || {});
+    res.json(data);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.post('/diagnostics/traceroute', async (req, res) => {
+  try {
+    const data = await runTracerouteDiagnostic(req.body || {});
+    res.json(data);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+router.post('/diagnostics/dns', async (req, res) => {
+  try {
+    const data = await runDnsDiagnostic(req.body || {});
+    res.json(data);
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
+});
+
+// Settings & Notifications
+router.get('/settings', (_req, res) => {
+  res.json({
+    settings: getAllSettings(),
+    nextRun: getNextRunIso(),
+  });
+});
+
+router.put('/settings', (req, res) => {
+  const updated = updateSettings(req.body || {});
+  reloadScheduler();
+  if (req.body?.retentionDays) {
+    pruneOldData(updated.retentionDays);
+  }
+  res.json({
+    settings: updated,
+    nextRun: getNextRunIso(),
+  });
+});
+
+router.post('/notifications/test', async (_req, res) => {
+  const results = await dispatchNotification(
+    'test',
+    'SpeedMonitor Test Notification',
+    'Notifications are configured and working properly!'
+  );
+  res.json({ results });
+});
+
+router.get('/notifications/logs', (_req, res) => {
+  res.json({ logs: listNotificationLogs(30) });
+});
+
+export default router;
