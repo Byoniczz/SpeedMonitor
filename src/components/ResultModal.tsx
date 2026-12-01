@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react';
-import { ExternalLink, Trash2, X } from 'lucide-react';
+import { ExternalLink, Star, Trash2, X } from 'lucide-react';
 import { api } from '../api';
-import type { SpeedtestResult } from '../types';
+import type { FavoriteServer, SpeedtestResult } from '../types';
 import { EngineBadge } from './StatusBadge';
 
 interface ResultModalProps {
   resultId: number | null;
+  favorites: FavoriteServer[];
+  onFavoritesChange: (next: FavoriteServer[]) => void;
   onClose: () => void;
   onDeleted: (id: number) => void;
   labels: {
@@ -25,7 +27,7 @@ function formatBytes(bytes: number | null) {
   return `${(bytes / 1e3).toFixed(0)} KB`;
 }
 
-export function ResultModal({ resultId, onClose, onDeleted, labels }: ResultModalProps) {
+export function ResultModal({ resultId, favorites, onFavoritesChange, onClose, onDeleted, labels }: ResultModalProps) {
   const [item, setItem] = useState<SpeedtestResult | null>(null);
   const [showRaw, setShowRaw] = useState(false);
 
@@ -146,6 +148,38 @@ export function ResultModal({ resultId, onClose, onDeleted, labels }: ResultModa
           </button>
 
           <div className="flex items-center gap-2">
+            {item.server_id && (item.engine === 'ookla' || item.engine === 'librespeed') && (() => {
+              const eng = item.engine === 'librespeed' ? 'librespeed' : 'ookla';
+              const starred = favorites.some((f) => String(f.id) === String(item.server_id) && f.engine === eng);
+              return (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    if (starred) {
+                      const res = await api.removeFavoriteServer(String(item.server_id), eng);
+                      onFavoritesChange(res.favorites);
+                    } else {
+                      const res = await api.addFavoriteServer({
+                        id: String(item.server_id),
+                        name: item.server_name || `Server #${item.server_id}`,
+                        location: item.server_location || '',
+                        country: item.server_country || '',
+                        engine: eng,
+                      });
+                      onFavoritesChange(res.favorites);
+                    }
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border ${
+                    starred
+                      ? 'text-amber-300 bg-amber-500/15 border-amber-500/30'
+                      : 'text-slate-300 bg-slate-800 hover:bg-slate-700 border-white/10'
+                  }`}
+                >
+                  <Star className={`w-3.5 h-3.5 ${starred ? 'fill-current' : ''}`} />
+                  {starred ? 'Preferito' : 'Salva preferito'}
+                </button>
+              );
+            })()}
             {item.result_url && (
               <a
                 href={item.result_url}

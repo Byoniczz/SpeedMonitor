@@ -2,6 +2,7 @@ import type {
   AppSettings,
   Capabilities,
   DashboardData,
+  FavoriteServer,
   MonitorItem,
   OoklaServer,
   ScheduleConfig,
@@ -62,7 +63,21 @@ export const api = {
     }),
 
   getCapabilities: () => request<Capabilities>('/api/engines/capabilities'),
-  getOoklaServers: () => request<{ servers: OoklaServer[] }>('/api/engines/ookla/servers'),
+  getOoklaServers: (query = '') =>
+    request<{ servers: OoklaServer[] }>(
+      `/api/engines/ookla/servers${query.trim() ? `?q=${encodeURIComponent(query.trim())}` : ''}`
+    ),
+  getFavoriteServers: () => request<{ favorites: FavoriteServer[] }>('/api/favorites/servers'),
+  addFavoriteServer: (server: FavoriteServer) =>
+    request<{ favorites: FavoriteServer[] }>('/api/favorites/servers', {
+      method: 'POST',
+      body: JSON.stringify(server),
+    }),
+  removeFavoriteServer: (id: string, engine = 'ookla') =>
+    request<{ favorites: FavoriteServer[] }>(
+      `/api/favorites/servers/${encodeURIComponent(id)}?engine=${encodeURIComponent(engine)}`,
+      { method: 'DELETE' }
+    ),
 
   getMonitors: (hours = 24) => request<{ monitors: MonitorItem[] }>(`/api/monitors?hours=${hours}`),
   createMonitor: (body: Partial<MonitorItem>) =>

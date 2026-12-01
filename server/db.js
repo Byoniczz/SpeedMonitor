@@ -122,6 +122,7 @@ export const DEFAULT_SETTINGS = {
   engine: 'ookla',
   ooklaServerId: '',
   librespeedServerId: '',
+  favoriteServers: [],
   iperf3Host: '',
   iperf3Port: 5201,
   scheduleEnabled: true,

@@ -129,7 +129,28 @@ export function runOoklaTest({ serverId } = {}, onProgress = () => {}) {
   });
 }
 
-export function listOoklaServers() {
+async function fetchOoklaPublicServers(query = '') {
+  const url = query
+    ? `https://www.speedtest.net/api/js/servers?engine=js&search=${encodeURIComponent(query)}&limit=30`
+    : 'https://www.speedtest.net/api/js/servers?engine=js&limit=25';
+  const res = await fetch(url, { signal: AbortSignal.timeout(10_000) });
+  if (!res.ok) {
+    throw new Error(`Ookla server directory returned HTTP ${res.status}`);
+  }
+  const data = await res.json();
+  if (!Array.isArray(data)) return [];
+  return data.map((s) => ({
+    id: Number(s.id),
+    name: s.sponsor || s.name || `Server ${s.id}`,
+    location: s.name || '',
+    country: s.country || '',
+    distance: typeof s.distance === 'number' ? Math.round(s.distance) : null,
+    host: s.host || '',
+    port: 8080,
+  }));
+}
+
+function listOoklaCliServers() {
   return new Promise((resolve, reject) => {
     const child = spawn(
       config.ooklaBin,
@@ -143,7 +164,7 @@ export function listOoklaServers() {
     const timeout = setTimeout(() => {
       child.kill('SIGKILL');
       reject(new Error('Timeout fetching Ookla server list'));
-    }, 20_000);
+    }, 15_000);
 
     child.on('error', (e) => {
       clearTimeout(timeout);
@@ -156,10 +177,33 @@ export function listOoklaServers() {
       }
       try {
         const parsed = JSON.parse(out);
-        resolve(parsed.servers || []);
+        const list = (parsed.servers || []).map((s) => ({
+          id: Number(s.id),
+          name: s.name || `Server ${s.id}`,
+          location: s.location || '',
+          country: s.country || '',
+          distance: null,
+          host: s.host || '',
+          port: s.port || 8080,
+        }));
+        resolve(list);
       } catch (parseErr) {
         reject(new Error(`Failed to parse Ookla servers JSON: ${parseErr.message}`));
       }
     });
   });
+}
+
+export async function listOoklaServers(query = '') {
+  const q = String(query || '').trim();
+  if (q) {
+    return await fetchOoklaPublicServers(q);
+  }
+  try {
+    const cliServers = await listOoklaCliServers();
+    if (cliServers.length > 0) return cliServers;
+  } catch {
+    // Fallback to Ookla public directory if CLI is not installed or unavailable
+  }
+  return await fetchOoklaPublicServers('');
 }

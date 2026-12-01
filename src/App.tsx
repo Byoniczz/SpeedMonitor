@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Lock } from 'lucide-react';
 import { api } from './api';
-import type { Capabilities, DashboardData, RunProgress } from './types';
+import type { Capabilities, DashboardData, FavoriteServer, RunProgress } from './types';
 import type { Lang } from './i18n';
 import { translations } from './i18n';
 import { Layout, type TabId } from './components/Layout';
 import { ResultModal } from './components/ResultModal';
+import { RunServerModal } from './components/RunServerModal';
 import { Dashboard } from './pages/Dashboard';
 import { History } from './pages/History';
 import { Monitors } from './pages/Monitors';
@@ -27,6 +28,8 @@ export function App() {
   const [dashboard, setDashboard] = useState<DashboardData | null>(null);
   const [capabilities, setCapabilities] = useState<Capabilities | null>(null);
   const [defaultServerId, setDefaultServerId] = useState('');
+  const [favoriteServers, setFavoriteServers] = useState<FavoriteServer[]>([]);
+  const [runModalOpen, setRunModalOpen] = useState(false);
   const [liveRun, setLiveRun] = useState<RunProgress | null>(null);
   const [selectedResultId, setSelectedResultId] = useState<number | null>(null);
   const [refreshSignal, setRefreshSignal] = useState(0);
@@ -63,6 +66,7 @@ export function App() {
           setLang(res.settings.language);
         }
         setDefaultServerId(res.settings.ooklaServerId || '');
+        setFavoriteServers(res.settings.favoriteServers || []);
       })
       .catch(() => {});
   }, [authChecked, authenticated, loadDashboard]);
@@ -171,9 +175,8 @@ export function App() {
       lang={lang}
       onToggleLang={handleToggleLang}
       isRunning={isRunning}
-      onRunTest={(eng, sid) => handleRunTest(eng, sid)}
-      defaultEngine={dashboard?.activeEngine || 'ookla'}
-      defaultServerId={defaultServerId}
+      onRunTest={() => handleRunTest()}
+      onOpenCustomRun={() => setRunModalOpen(true)}
       nextRun={dashboard?.nextRun || null}
       authRequired={authRequired}
       onLogout={handleLogout}
@@ -211,13 +214,27 @@ export function App() {
           lang={lang}
           onSaved={(s, _next) => {
             setDefaultServerId(s.ooklaServerId || '');
+            setFavoriteServers(s.favoriteServers || []);
             loadDashboard();
           }}
         />
       )}
 
+      <RunServerModal
+        open={runModalOpen}
+        onClose={() => setRunModalOpen(false)}
+        defaultEngine={dashboard?.activeEngine || 'ookla'}
+        defaultServerId={defaultServerId}
+        favorites={favoriteServers}
+        onFavoritesChange={setFavoriteServers}
+        onRun={(eng, sid) => handleRunTest(eng, sid)}
+        lang={lang}
+      />
+
       <ResultModal
         resultId={selectedResultId}
+        favorites={favoriteServers}
+        onFavoritesChange={setFavoriteServers}
         onClose={() => setSelectedResultId(null)}
         onDeleted={() => {
           setRefreshSignal((n) => n + 1);

@@ -230,13 +230,56 @@ router.get('/engines/capabilities', async (_req, res) => {
   res.json(caps);
 });
 
-router.get('/engines/ookla/servers', async (_req, res) => {
+router.get('/engines/ookla/servers', async (req, res) => {
   try {
-    const servers = await listOoklaServers();
+    const q = typeof req.query.q === 'string' ? req.query.q : '';
+    const servers = await listOoklaServers(q);
     res.json({ servers });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
+});
+
+// Favorite Speedtest Servers
+router.get('/favorites/servers', (_req, res) => {
+  const settings = getAllSettings();
+  res.json({ favorites: settings.favoriteServers || [] });
+});
+
+router.post('/favorites/servers', (req, res) => {
+  const { id, name, location = '', country = '', engine = 'ookla' } = req.body || {};
+  const cleanId = String(id || '').trim();
+  if (!cleanId) return res.status(400).json({ error: 'Server id is required' });
+
+  const settings = getAllSettings();
+  const list = Array.isArray(settings.favoriteServers) ? [...settings.favoriteServers] : [];
+  const existingIdx = list.findIndex((s) => String(s.id) === cleanId && (s.engine || 'ookla') === engine);
+  const entry = {
+    id: cleanId,
+    name: String(name || `Server #${cleanId}`).slice(0, 100),
+    location: String(location || '').slice(0, 80),
+    country: String(country || '').slice(0, 60),
+    engine: engine === 'librespeed' ? 'librespeed' : 'ookla',
+  };
+
+  if (existingIdx >= 0) {
+    list[existingIdx] = entry;
+  } else {
+    list.push(entry);
+  }
+  const updated = updateSettings({ favoriteServers: list });
+  res.json({ favorites: updated.favoriteServers });
+});
+
+router.delete('/favorites/servers/:id', (req, res) => {
+  const targetId = String(req.params.id || '').trim();
+  const engine = req.query.engine ? String(req.query.engine) : null;
+  const settings = getAllSettings();
+  const list = (settings.favoriteServers || []).filter(
+    (s) => !(String(s.id) === targetId && (!engine || (s.engine || 'ookla') === engine))
+  );
+  const updated = updateSettings({ favoriteServers: list });
+  res.json({ favorites: updated.favoriteServers });
 });
 
 // Continuous Packet Loss / Latency Monitors

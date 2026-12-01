@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Bell, CheckCircle2, Clock, Cpu, Save, Search, Send, ShieldAlert } from 'lucide-react';
+import { Bell, CheckCircle2, Clock, Cpu, MapPin, Save, Search, Send, ShieldAlert, Star } from 'lucide-react';
 import { api } from '../api';
 import type { AppSettings, Capabilities, EngineId, OoklaServer } from '../types';
 import type { Lang } from '../i18n';
@@ -60,10 +60,10 @@ export function Settings({
     }
   };
 
-  const handleFetchOoklaServers = async () => {
+  const handleFetchOoklaServers = async (q = '') => {
     setLoadingServers(true);
     try {
-      const res = await api.getOoklaServers();
+      const res = await api.getOoklaServers(q);
       setOoklaServers(res.servers);
       setServerMode('list');
     } catch (err) {
@@ -73,16 +73,17 @@ export function Settings({
     }
   };
 
-  const filteredServers = ooklaServers.filter((s) => {
-    const q = serverQuery.trim().toLowerCase();
-    if (!q) return true;
-    return (
-      String(s.id).includes(q) ||
-      s.name.toLowerCase().includes(q) ||
-      s.location.toLowerCase().includes(q) ||
-      s.country.toLowerCase().includes(q)
-    );
-  });
+  const toggleFavorite = async (s: OoklaServer) => {
+    const sid = String(s.id);
+    const exists = (settings.favoriteServers || []).some((f) => String(f.id) === sid && f.engine === 'ookla');
+    const nextFavs = exists
+      ? (settings.favoriteServers || []).filter((f) => !(String(f.id) === sid && f.engine === 'ookla'))
+      : [
+          ...(settings.favoriteServers || []),
+          { id: sid, name: s.name, location: s.location, country: s.country, engine: 'ookla' as const },
+        ];
+    setSettings({ ...settings, favoriteServers: nextFavs });
+  };
 
   const handleTestNotification = async () => {
     setTestNotifStatus('Sending...');
@@ -187,8 +188,8 @@ export function Settings({
                   type="button"
                   onClick={() => {
                     setServerMode('list');
-                    if (ooklaServers.length === 0 && caps?.engines.ookla.installed) {
-                      handleFetchOoklaServers();
+                    if (ooklaServers.length === 0) {
+                      handleFetchOoklaServers('');
                     }
                   }}
                   className={`px-2.5 py-1 rounded-lg text-[11px] font-medium ${
@@ -226,33 +227,79 @@ export function Settings({
                     <input
                       value={serverQuery}
                       onChange={(e) => setServerQuery(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleFetchOoklaServers(serverQuery);
+                        }
+                      }}
                       placeholder={t.settings.searchServer}
                       className="w-full rounded-xl bg-slate-950 border border-white/10 pl-8 pr-3 py-2 text-xs text-white"
                     />
                   </div>
                   <button
                     type="button"
-                    onClick={handleFetchOoklaServers}
-                    disabled={loadingServers || !caps?.engines.ookla.installed}
-                    className="px-4 py-2 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 disabled:opacity-50"
+                    onClick={() => handleFetchOoklaServers(serverQuery)}
+                    disabled={loadingServers}
+                    className="px-4 py-2 rounded-xl text-xs font-medium bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-300 border border-cyan-500/30 disabled:opacity-50"
                   >
-                    {loadingServers ? t.common.loading : t.settings.fetchServers}
+                    {loadingServers ? t.common.loading : lang === 'it' ? 'Cerca città' : 'Search city'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setServerQuery('');
+                      handleFetchOoklaServers('');
+                    }}
+                    disabled={loadingServers}
+                    className="inline-flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 disabled:opacity-50"
+                  >
+                    <MapPin className="w-3.5 h-3.5 text-emerald-400" />
+                    {lang === 'it' ? 'Vicini' : 'Nearby'}
                   </button>
                 </div>
 
                 {ooklaServers.length > 0 && (
-                  <select
-                    value={settings.ooklaServerId}
-                    onChange={(e) => setSettings({ ...settings, ooklaServerId: e.target.value })}
-                    className="w-full rounded-xl bg-slate-950 border border-white/10 px-3 py-2 text-xs text-slate-200"
-                  >
-                    <option value="">{t.settings.autoServer}</option>
-                    {filteredServers.map((s) => (
-                      <option key={s.id} value={String(s.id)}>
-                        #{s.id} — {s.name} ({s.location}, {s.country})
-                      </option>
-                    ))}
-                  </select>
+                  <div className="max-h-52 overflow-y-auto space-y-1.5 rounded-xl bg-slate-950/60 border border-white/8 p-2">
+                    {ooklaServers.map((s) => {
+                      const selected = settings.ooklaServerId === String(s.id);
+                      const starred = (settings.favoriteServers || []).some(
+                        (f) => String(f.id) === String(s.id) && f.engine === 'ookla'
+                      );
+                      return (
+                        <div
+                          key={s.id}
+                          className={`flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs ${
+                            selected ? 'bg-cyan-500/15 border border-cyan-500/40' : 'hover:bg-white/5 border border-transparent'
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setSettings({ ...settings, ooklaServerId: String(s.id) })}
+                            className="flex-1 text-left min-w-0"
+                          >
+                            <div className="font-medium text-white truncate">
+                              #{s.id} — {s.name}
+                            </div>
+                            <div className="text-[11px] text-slate-400 truncate">
+                              {[s.location, s.country].filter(Boolean).join(', ')}
+                              {s.distance != null ? ` · ${s.distance} km` : ''}
+                            </div>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => toggleFavorite(s)}
+                            className={`p-1.5 rounded-lg ${
+                              starred ? 'text-amber-400 bg-amber-500/15' : 'text-slate-500 hover:text-amber-300'
+                            }`}
+                            title="Preferito"
+                          >
+                            <Star className={`w-3.5 h-3.5 ${starred ? 'fill-current' : ''}`} />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
                 )}
               </div>
             )}

@@ -119,10 +119,19 @@ export interface ScheduleConfig {
   cronExpr: string;
 }
 
+export interface FavoriteServer {
+  id: string;
+  name: string;
+  location: string;
+  country?: string;
+  engine: 'ookla' | 'librespeed';
+}
+
 export interface AppSettings {
   engine: EngineId;
   ooklaServerId: string;
   librespeedServerId: string;
+  favoriteServers: FavoriteServer[];
   iperf3Host: string;
   iperf3Port: number;
   scheduleEnabled: boolean;
@@ -218,6 +227,7 @@ export interface OoklaServer {
   name: string;
   location: string;
   country: string;
+  distance?: number | null;
   host: string;
   port: number;
 }
