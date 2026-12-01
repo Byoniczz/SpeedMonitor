@@ -1,13 +1,25 @@
 import { performance } from 'node:perf_hooks';
 
-async function measurePingSamples(count = 6) {
+const CF_HEADERS = {
+  'User-Agent':
+    'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+  Origin: 'https://speed.cloudflare.com',
+  Referer: 'https://speed.cloudflare.com/',
+  Accept: '*/*',
+};
+
+async function measurePingSamples(count = 8) {
   const samples = [];
   for (let i = 0; i < count; i++) {
     const t0 = performance.now();
-    const res = await fetch('https://speed.cloudflare.com/__down?bytes=0', { cache: 'no-store' });
+    const res = await fetch(`https://speed.cloudflare.com/__down?bytes=0&r=${i}`, {
+      cache: 'no-store',
+      headers: CF_HEADERS,
+    });
+    if (!res.ok) throw new Error(`Ping probe failed with HTTP ${res.status}`);
     await res.arrayBuffer();
     const elapsed = performance.now() - t0;
-    if (i > 0) samples.push(elapsed); // discard cold TLS handshake
+    if (i >= 2) samples.push(elapsed); // discard cold TLS/DNS warm-up
   }
   const avg = samples.reduce((a, b) => a + b, 0) / samples.length;
   const diffs = [];
@@ -29,7 +41,10 @@ async function measureDownload(onSample) {
   for (let i = 0; i < sizes.length; i++) {
     const bytes = sizes[i];
     const t0 = performance.now();
-    const res = await fetch(`https://speed.cloudflare.com/__down?bytes=${bytes}`, { cache: 'no-store' });
+    const res = await fetch(`https://speed.cloudflare.com/__down?bytes=${bytes}&r=${Date.now()}_${i}`, {
+      cache: 'no-store',
+      headers: CF_HEADERS,
+    });
     if (!res.ok) throw new Error(`Download probe failed with HTTP ${res.status}`);
     const buf = await res.arrayBuffer();
     const elapsedSec = (performance.now() - t0) / 1000;
@@ -55,7 +70,10 @@ async function measureUpload(onSample) {
     const res = await fetch('https://speed.cloudflare.com/__up', {
       method: 'POST',
       body: payload,
-      headers: { 'Content-Type': 'application/octet-stream' },
+      headers: {
+        ...CF_HEADERS,
+        'Content-Type': 'application/octet-stream',
+      },
     });
     if (!res.ok) throw new Error(`Upload probe failed with HTTP ${res.status}`);
     await res.text();
@@ -77,14 +95,21 @@ export async function runBuiltinHttpTest(_opts = {}, onProgress = () => {}) {
 
   let meta = {};
   try {
-    const metaRes = await fetch('https://speed.cloudflare.com/meta', { cache: 'no-store' });
+    const metaRes = await fetch('https://speed.cloudflare.com/meta', {
+      cache: 'no-store',
+      headers: CF_HEADERS,
+    });
     if (metaRes.ok) meta = await metaRes.json();
   } catch {
     // optional metadata
   }
 
-  onProgress({ phase: 'ping', progress: 0.15, serverName: meta.colo ? `Cloudflare (${meta.colo})` : 'Cloudflare Edge' });
-  const { pingMs, jitterMs } = await measurePingSamples(6);
+  const coloCode = typeof meta.colo === 'string' ? meta.colo : meta.colo?.iata || '';
+  const coloCity = typeof meta.colo === 'object' ? meta.colo?.city : '';
+  const serverLabel = coloCode ? `Cloudflare ${coloCode}` : 'Cloudflare Edge';
+
+  onProgress({ phase: 'ping', progress: 0.15, serverName: coloCity ? `${serverLabel} (${coloCity})` : serverLabel });
+  const { pingMs, jitterMs } = await measurePingSamples(8);
   onProgress({ phase: 'ping', progress: 0.25, pingMs, jitterMs });
 
   const dl = await measureDownload((mbps, frac) => {
@@ -106,10 +131,10 @@ export async function runBuiltinHttpTest(_opts = {}, onProgress = () => {}) {
     download_bytes: dl.bytes,
     upload_bytes: ul.bytes,
     duration_ms: Date.now() - startedAt,
-    server_id: meta.colo || 'cf-edge',
-    server_name: meta.colo ? `Cloudflare ${meta.colo}` : 'Cloudflare Edge',
-    server_location: meta.city || 'Anycast',
-    server_country: meta.country || null,
+    server_id: coloCode || 'cf-edge',
+    server_name: serverLabel,
+    server_location: coloCity || meta.city || 'Anycast',
+    server_country: meta.colo?.cca2 || meta.country || null,
     isp: meta.asOrganization || null,
     external_ip: meta.clientIp || null,
     interface_name: null,
