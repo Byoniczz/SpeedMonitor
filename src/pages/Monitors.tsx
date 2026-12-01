@@ -37,6 +37,12 @@ const DEFAULT_TRACE_SCHEDULE: ScheduleConfig = {
   cronExpr: '0 */6 * * *',
 };
 
+function formatInterval(sec: number) {
+  if (sec >= 3600 && sec % 3600 === 0) return `${sec / 3600}h`;
+  if (sec >= 60 && sec % 60 === 0) return `${sec / 60}m`;
+  return `${sec}s`;
+}
+
 function describeSchedule(cfg: ScheduleConfig, lang: Lang) {
   if (cfg.mode === 'interval') {
     const u = cfg.intervalUnit === 'minutes' ? (lang === 'it' ? 'min' : 'm') : lang === 'it' ? 'ore' : 'h';
@@ -103,6 +109,7 @@ export function Monitors({ lang, refreshSignal }: { lang: Lang; refreshSignal: n
   // Ping / Packet loss monitors state
   const [monitors, setMonitors] = useState<MonitorItem[]>([]);
   const [showAdd, setShowAdd] = useState(false);
+  const [editingPingId, setEditingPingId] = useState<number | null>(null);
   const [name, setName] = useState('');
   const [host, setHost] = useState('');
   const [type, setType] = useState<'icmp' | 'tcp'>('icmp');
@@ -128,13 +135,14 @@ export function Monitors({ lang, refreshSignal }: { lang: Lang; refreshSignal: n
   // DNS monitors state
   const [dnsMonitors, setDnsMonitors] = useState<DnsMonitorItem[]>([]);
   const [showAddDns, setShowAddDns] = useState(false);
+  const [editingDnsId, setEditingDnsId] = useState<number | null>(null);
   const [dnsName, setDnsName] = useState('');
   const [dnsProto, setDnsProto] = useState<DnsProtocol>('dot');
   const [dnsTarget, setDnsTarget] = useState('1.1.1.1');
   const [dnsPort, setDnsPort] = useState(853);
   const [dnsSni, setDnsSni] = useState('cloudflare-dns.com');
   const [dnsDomain, setDnsDomain] = useState('cloudflare.com');
-  const [dnsInterval, setDnsInterval] = useState(60);
+  const [dnsInterval, setDnsInterval] = useState(300);
   const [dnsErr, setDnsErr] = useState('');
   const [busyDnsId, setBusyDnsId] = useState<number | null>(null);
 
@@ -154,20 +162,50 @@ export function Monitors({ lang, refreshSignal }: { lang: Lang; refreshSignal: n
   }, [refreshSignal]);
 
   // Ping monitor handlers
-  const handleCreateMonitor = async (e: React.FormEvent) => {
+  const openCreatePing = () => {
+    setEditingPingId(null);
+    setName('');
+    setHost('');
+    setType('icmp');
+    setPort(443);
+    setIntervalSec(60);
+    setPacketCount(5);
+    setErr('');
+    setShowAdd(true);
+  };
+
+  const openEditPing = (m: MonitorItem) => {
+    setEditingPingId(m.id);
+    setName(m.name);
+    setHost(m.host);
+    setType(m.type);
+    setPort(m.port);
+    setIntervalSec(m.interval_sec);
+    setPacketCount(m.packet_count);
+    setErr('');
+    setShowAdd(true);
+  };
+
+  const handleSaveMonitor = async (e: React.FormEvent) => {
     e.preventDefault();
     setErr('');
     try {
-      await api.createMonitor({
+      const payload = {
         name,
         host,
         type,
         port,
         interval_sec: intervalSec,
         packet_count: packetCount,
-      });
+      };
+      if (editingPingId) {
+        await api.updateMonitor(editingPingId, payload);
+      } else {
+        await api.createMonitor(payload);
+      }
       setName('');
       setHost('');
+      setEditingPingId(null);
       setShowAdd(false);
       await loadAll();
     } catch (error) {
@@ -270,11 +308,37 @@ export function Monitors({ lang, refreshSignal }: { lang: Lang; refreshSignal: n
   };
 
   // DNS monitor handlers
-  const handleCreateDns = async (e: React.FormEvent) => {
+  const openCreateDns = () => {
+    setEditingDnsId(null);
+    setDnsName('');
+    setDnsProto('dot');
+    setDnsTarget('1.1.1.1');
+    setDnsPort(853);
+    setDnsSni('cloudflare-dns.com');
+    setDnsDomain('cloudflare.com');
+    setDnsInterval(300);
+    setDnsErr('');
+    setShowAddDns(true);
+  };
+
+  const openEditDns = (m: DnsMonitorItem) => {
+    setEditingDnsId(m.id);
+    setDnsName(m.name);
+    setDnsProto(m.protocol);
+    setDnsTarget(m.target);
+    setDnsPort(m.port);
+    setDnsSni(m.sni || '');
+    setDnsDomain(m.test_domain);
+    setDnsInterval(m.interval_sec);
+    setDnsErr('');
+    setShowAddDns(true);
+  };
+
+  const handleSaveDns = async (e: React.FormEvent) => {
     e.preventDefault();
     setDnsErr('');
     try {
-      await api.createDnsMonitor({
+      const payload = {
         name: dnsName,
         protocol: dnsProto,
         target: dnsTarget,
@@ -282,8 +346,14 @@ export function Monitors({ lang, refreshSignal }: { lang: Lang; refreshSignal: n
         sni: dnsSni,
         test_domain: dnsDomain,
         interval_sec: dnsInterval,
-      });
+      };
+      if (editingDnsId) {
+        await api.updateDnsMonitor(editingDnsId, payload);
+      } else {
+        await api.createDnsMonitor(payload);
+      }
       setDnsName('');
+      setEditingDnsId(null);
       setShowAddDns(false);
       await loadAll();
     } catch (error) {
@@ -361,7 +431,7 @@ export function Monitors({ lang, refreshSignal }: { lang: Lang; refreshSignal: n
 
           {subTab === 'ping' && (
             <button
-              onClick={() => setShowAdd((v) => !v)}
+              onClick={openCreatePing}
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30"
             >
               <Plus className="w-4 h-4" />
@@ -370,7 +440,7 @@ export function Monitors({ lang, refreshSignal }: { lang: Lang; refreshSignal: n
           )}
           {subTab === 'dns' && (
             <button
-              onClick={() => setShowAddDns((v) => !v)}
+              onClick={openCreateDns}
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30"
             >
               <Plus className="w-4 h-4" />
@@ -393,7 +463,7 @@ export function Monitors({ lang, refreshSignal }: { lang: Lang; refreshSignal: n
       {subTab === 'ping' && (
         <>
           {showAdd && (
-            <form onSubmit={handleCreateMonitor} className="rounded-2xl border border-cyan-500/30 bg-slate-900/90 p-4 space-y-3">
+            <form onSubmit={handleSaveMonitor} className="rounded-2xl border border-cyan-500/30 bg-slate-900/90 p-4 space-y-3">
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
                 <input
                   required
@@ -453,7 +523,7 @@ export function Monitors({ lang, refreshSignal }: { lang: Lang; refreshSignal: n
                   {t.common.cancel}
                 </button>
                 <button type="submit" className="px-4 py-2 rounded-xl text-xs font-semibold bg-cyan-400 text-slate-950 hover:bg-cyan-300">
-                  {t.monitors.create}
+                  {editingPingId ? t.common.save : t.monitors.create}
                 </button>
               </div>
             </form>
@@ -470,7 +540,7 @@ export function Monitors({ lang, refreshSignal }: { lang: Lang; refreshSignal: n
                     </div>
                     <p className="text-xs font-mono text-slate-400 mt-0.5">
                       {m.host}
-                      {m.type === 'tcp' ? `:${m.port}` : ''} · {m.type.toUpperCase()} · every {m.interval_sec}s
+                      {m.type === 'tcp' ? `:${m.port}` : ''} · {m.type.toUpperCase()} · every {formatInterval(m.interval_sec)}
                     </p>
                   </div>
 
@@ -482,6 +552,12 @@ export function Monitors({ lang, refreshSignal }: { lang: Lang; refreshSignal: n
                       className="p-2 rounded-xl text-slate-400 hover:text-cyan-300 hover:bg-white/5"
                     >
                       <RefreshCw className={`w-4 h-4 ${busyId === m.id ? 'animate-spin text-cyan-400' : ''}`} />
+                    </button>
+                    <button
+                      onClick={() => openEditPing(m)}
+                      className="px-2 py-1 rounded-lg text-[11px] text-slate-400 hover:text-white hover:bg-white/5"
+                    >
+                      Edit
                     </button>
                     <button
                       onClick={() => handleToggleMonitor(m)}
@@ -536,7 +612,7 @@ export function Monitors({ lang, refreshSignal }: { lang: Lang; refreshSignal: n
       {subTab === 'dns' && (
         <div className="space-y-4">
           {showAddDns && (
-            <form onSubmit={handleCreateDns} className="rounded-2xl border border-cyan-500/30 bg-slate-900/90 p-4 space-y-3">
+            <form onSubmit={handleSaveDns} className="rounded-2xl border border-cyan-500/30 bg-slate-900/90 p-4 space-y-3">
               <div className="flex flex-wrap gap-1.5">
                 {DNS_PRESETS.map((p) => (
                   <button
@@ -625,13 +701,37 @@ export function Monitors({ lang, refreshSignal }: { lang: Lang; refreshSignal: n
                   <input
                     type="number"
                     min={15}
-                    max={3600}
+                    max={86400}
                     value={dnsInterval}
                     onChange={(e) => setDnsInterval(Number(e.target.value))}
                     placeholder={t.monitors.interval}
                     className="rounded-xl bg-slate-950 border border-white/10 px-3 py-2 text-xs text-white font-mono"
                   />
                 )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] text-slate-400 mr-1">{t.monitors.interval}:</span>
+                {[
+                  { label: '1m', sec: 60 },
+                  { label: '5m', sec: 300 },
+                  { label: '10m', sec: 600 },
+                  { label: '30m', sec: 1800 },
+                  { label: '1h', sec: 3600 },
+                ].map((opt) => (
+                  <button
+                    key={opt.sec}
+                    type="button"
+                    onClick={() => setDnsInterval(opt.sec)}
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border ${
+                      dnsInterval === opt.sec
+                        ? 'bg-cyan-500/20 border-cyan-500/40 text-cyan-300'
+                        : 'bg-slate-950 border-white/10 text-slate-400 hover:text-white'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
               </div>
 
               {dnsErr && <div className="text-xs text-rose-400">{dnsErr}</div>}
@@ -641,7 +741,7 @@ export function Monitors({ lang, refreshSignal }: { lang: Lang; refreshSignal: n
                   {t.common.cancel}
                 </button>
                 <button type="submit" className="px-4 py-2 rounded-xl text-xs font-semibold bg-cyan-400 text-slate-950 hover:bg-cyan-300">
-                  {t.monitors.create}
+                  {editingDnsId ? t.common.save : t.monitors.create}
                 </button>
               </div>
             </form>
@@ -672,7 +772,7 @@ export function Monitors({ lang, refreshSignal }: { lang: Lang; refreshSignal: n
                         <MonitorStatusBadge status={m.latest?.status} />
                       </div>
                       <p className="text-xs font-mono text-slate-400 mt-0.5 truncate">
-                        {m.target} · {m.test_domain} ({m.record_type}) · every {m.interval_sec}s
+                        {m.target} · {m.test_domain} ({m.record_type}) · every {formatInterval(m.interval_sec)}
                       </p>
                     </div>
 
@@ -684,6 +784,12 @@ export function Monitors({ lang, refreshSignal }: { lang: Lang; refreshSignal: n
                         className="p-2 rounded-xl text-slate-400 hover:text-cyan-300 hover:bg-white/5"
                       >
                         <RefreshCw className={`w-4 h-4 ${busyDnsId === m.id ? 'animate-spin text-cyan-400' : ''}`} />
+                      </button>
+                      <button
+                        onClick={() => openEditDns(m)}
+                        className="px-2 py-1 rounded-lg text-[11px] text-slate-400 hover:text-white hover:bg-white/5"
+                      >
+                        Edit
                       </button>
                       <button
                         onClick={() => handleToggleDns(m)}

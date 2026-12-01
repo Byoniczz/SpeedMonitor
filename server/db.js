@@ -117,7 +117,7 @@ db.exec(`
     sni TEXT,
     test_domain TEXT NOT NULL DEFAULT 'cloudflare.com',
     record_type TEXT NOT NULL DEFAULT 'A',
-    interval_sec INTEGER NOT NULL DEFAULT 60,
+    interval_sec INTEGER NOT NULL DEFAULT 300,
     enabled INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL
   );
@@ -219,15 +219,15 @@ function initDefaults() {
     const insDns = db.prepare(
       'INSERT INTO dns_monitors (name, protocol, target, port, sni, test_domain, record_type, interval_sec, enabled, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
     );
-    insDns.run('Cloudflare UDP', 'udp', '1.1.1.1', 53, '', 'cloudflare.com', 'A', 60, 1, now);
-    insDns.run('Cloudflare DoT', 'dot', '1.1.1.1', 853, 'cloudflare-dns.com', 'cloudflare.com', 'A', 60, 1, now);
-    insDns.run('Cloudflare DoH', 'doh', 'https://cloudflare-dns.com/dns-query', 443, '', 'cloudflare.com', 'A', 60, 1, now);
-    insDns.run('Google UDP', 'udp', '8.8.8.8', 53, '', 'google.com', 'A', 60, 1, now);
-    insDns.run('Google DoT', 'dot', '8.8.8.8', 853, 'dns.google', 'google.com', 'A', 60, 1, now);
-    insDns.run('Google DoH', 'doh', 'https://dns.google/dns-query', 443, '', 'google.com', 'A', 60, 1, now);
-    insDns.run('Quad9 UDP', 'udp', '9.9.9.9', 53, '', 'quad9.net', 'A', 60, 1, now);
-    insDns.run('Quad9 DoT', 'dot', '9.9.9.9', 853, 'dns.quad9.net', 'quad9.net', 'A', 60, 1, now);
-    insDns.run('Quad9 DoH', 'doh', 'https://dns.quad9.net/dns-query', 443, '', 'quad9.net', 'A', 60, 1, now);
+    insDns.run('Cloudflare UDP', 'udp', '1.1.1.1', 53, '', 'cloudflare.com', 'A', 300, 1, now);
+    insDns.run('Cloudflare DoT', 'dot', '1.1.1.1', 853, 'cloudflare-dns.com', 'cloudflare.com', 'A', 300, 1, now);
+    insDns.run('Cloudflare DoH', 'doh', 'https://cloudflare-dns.com/dns-query', 443, '', 'cloudflare.com', 'A', 300, 1, now);
+    insDns.run('Google UDP', 'udp', '8.8.8.8', 53, '', 'google.com', 'A', 300, 1, now);
+    insDns.run('Google DoT', 'dot', '8.8.8.8', 853, 'dns.google', 'google.com', 'A', 300, 1, now);
+    insDns.run('Google DoH', 'doh', 'https://dns.google/dns-query', 443, '', 'google.com', 'A', 300, 1, now);
+    insDns.run('Quad9 UDP', 'udp', '9.9.9.9', 53, '', 'quad9.net', 'A', 300, 1, now);
+    insDns.run('Quad9 DoT', 'dot', '9.9.9.9', 853, 'dns.quad9.net', 'quad9.net', 'A', 300, 1, now);
+    insDns.run('Quad9 DoH', 'doh', 'https://dns.quad9.net/dns-query', 443, '', 'quad9.net', 'A', 300, 1, now);
   }
 }
 

@@ -506,7 +506,7 @@ router.post('/dns-monitors', (req, res) => {
     sni = '',
     test_domain = 'cloudflare.com',
     record_type = 'A',
-    interval_sec = 60,
+    interval_sec = 300,
   } = req.body || {};
 
   const safeProto = ['udp', 'tcp', 'dot', 'doh'].includes(protocol) ? protocol : 'udp';
@@ -526,7 +526,7 @@ router.post('/dns-monitors', (req, res) => {
 
   const defaultPort = safeProto === 'dot' ? 853 : safeProto === 'doh' ? 443 : 53;
   const safePort = Math.max(1, Math.min(65535, Number(port) || defaultPort));
-  const safeInterval = Math.max(15, Math.min(3600, Number(interval_sec) || 60));
+  const safeInterval = Math.max(15, Math.min(86400, Number(interval_sec) || 300));
   const safeType = ['A', 'AAAA', 'MX', 'TXT', 'NS', 'CNAME'].includes(record_type) ? record_type : 'A';
 
   const info = db
@@ -560,15 +560,33 @@ router.patch('/dns-monitors/:id', (req, res) => {
   const body = req.body || {};
   const enabled = body.enabled != null ? (body.enabled ? 1 : 0) : existing.enabled;
   const name = body.name ? String(body.name).slice(0, 80) : existing.name;
+  const protocol = body.protocol && ['udp', 'tcp', 'dot', 'doh'].includes(body.protocol) ? body.protocol : existing.protocol;
+  const target = body.target ? String(body.target).trim() : existing.target;
+  if (protocol === 'doh') {
+    if (!/^https?:\/\/.+/i.test(target)) {
+      return res.status(400).json({ error: 'DoH target must be an https:// or http:// URL' });
+    }
+  } else if (!isValidHost(target)) {
+    return res.status(400).json({ error: 'Invalid DNS server host/IP' });
+  }
+  const defaultPort = protocol === 'dot' ? 853 : protocol === 'doh' ? 443 : 53;
+  const port = body.port != null ? Math.max(1, Math.min(65535, Number(body.port) || defaultPort)) : existing.port;
+  const sni = body.sni !== undefined ? String(body.sni || '').trim() : existing.sni;
+  const test_domain = body.test_domain ? String(body.test_domain).trim() : existing.test_domain;
+  if (!isValidHost(test_domain)) {
+    return res.status(400).json({ error: 'Invalid test domain' });
+  }
+  const record_type =
+    body.record_type && ['A', 'AAAA', 'MX', 'TXT', 'NS', 'CNAME'].includes(body.record_type)
+      ? body.record_type
+      : existing.record_type;
   const interval_sec =
-    body.interval_sec != null ? Math.max(15, Math.min(3600, Number(body.interval_sec) || 60)) : existing.interval_sec;
+    body.interval_sec != null ? Math.max(15, Math.min(86400, Number(body.interval_sec) || 300)) : existing.interval_sec;
 
-  db.prepare('UPDATE dns_monitors SET name = ?, interval_sec = ?, enabled = ? WHERE id = ?').run(
-    name,
-    interval_sec,
-    enabled,
-    id
-  );
+  db.prepare(
+    'UPDATE dns_monitors SET name = ?, protocol = ?, target = ?, port = ?, sni = ?, test_domain = ?, record_type = ?, interval_sec = ?, enabled = ? WHERE id = ?'
+  ).run(name, protocol, target, port, sni, test_domain, record_type, interval_sec, enabled, id);
+
   reloadDnsMonitorTimers();
   const updated = db.prepare('SELECT * FROM dns_monitors WHERE id = ?').get(id);
   res.json({ monitor: updated });
