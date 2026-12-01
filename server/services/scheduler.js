@@ -42,13 +42,20 @@ export async function executeSpeedtest({ trigger = 'manual', engine, serverId } 
   broadcastEvent('speedtest:start', currentRun);
 
   try {
-    const resultData = await runSpeedtestEngine(settings, { engine: activeEngine, serverId }, (progressPayload) => {
-      currentRun = {
-        ...currentRun,
-        ...progressPayload,
-      };
-      broadcastEvent('speedtest:progress', currentRun);
-    });
+    let guardTimer;
+    const resultData = await Promise.race([
+      runSpeedtestEngine(settings, { engine: activeEngine, serverId }, (progressPayload) => {
+        if (!currentRun) return;
+        currentRun = {
+          ...currentRun,
+          ...progressPayload,
+        };
+        broadcastEvent('speedtest:progress', currentRun);
+      }),
+      new Promise((_, reject) => {
+        guardTimer = setTimeout(() => reject(new Error('Speedtest timed out after 150s')), 150_000);
+      }),
+    ]).finally(() => clearTimeout(guardTimer));
 
     const saved = insertSpeedtest({
       ...resultData,
