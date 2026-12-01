@@ -213,21 +213,31 @@ function initDefaults() {
     ).run('Cloudflare Route', '1.1.1.1', 20, 1, JSON.stringify(defaultTraceSchedule), new Date().toISOString());
   }
 
-  const dnsMonCount = db.prepare('SELECT COUNT(*) as c FROM dns_monitors').get().c;
-  if (dnsMonCount === 0) {
+  const dnsMigrationDone = db.prepare("SELECT value FROM settings WHERE key = '_migrated_dns_google_quad9_v1'").get();
+  if (!dnsMigrationDone) {
     const now = new Date().toISOString();
+    const defaultDnsEntries = [
+      ['Cloudflare UDP', 'udp', '1.1.1.1', 53, '', 'cloudflare.com', 'A', 300],
+      ['Cloudflare DoT', 'dot', '1.1.1.1', 853, 'cloudflare-dns.com', 'cloudflare.com', 'A', 300],
+      ['Cloudflare DoH', 'doh', 'https://cloudflare-dns.com/dns-query', 443, '', 'cloudflare.com', 'A', 300],
+      ['Google UDP', 'udp', '8.8.8.8', 53, '', 'google.com', 'A', 300],
+      ['Google DoT', 'dot', '8.8.8.8', 853, 'dns.google', 'google.com', 'A', 300],
+      ['Google DoH', 'doh', 'https://dns.google/dns-query', 443, '', 'google.com', 'A', 300],
+      ['Quad9 UDP', 'udp', '9.9.9.9', 53, '', 'quad9.net', 'A', 300],
+      ['Quad9 DoT', 'dot', '9.9.9.9', 853, 'dns.quad9.net', 'quad9.net', 'A', 300],
+      ['Quad9 DoH', 'doh', 'https://dns.quad9.net/dns-query', 443, '', 'quad9.net', 'A', 300],
+    ];
+    const existsStmt = db.prepare('SELECT id FROM dns_monitors WHERE protocol = ? AND target = ?');
     const insDns = db.prepare(
-      'INSERT INTO dns_monitors (name, protocol, target, port, sni, test_domain, record_type, interval_sec, enabled, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+      'INSERT INTO dns_monitors (name, protocol, target, port, sni, test_domain, record_type, interval_sec, enabled, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?)'
     );
-    insDns.run('Cloudflare UDP', 'udp', '1.1.1.1', 53, '', 'cloudflare.com', 'A', 300, 1, now);
-    insDns.run('Cloudflare DoT', 'dot', '1.1.1.1', 853, 'cloudflare-dns.com', 'cloudflare.com', 'A', 300, 1, now);
-    insDns.run('Cloudflare DoH', 'doh', 'https://cloudflare-dns.com/dns-query', 443, '', 'cloudflare.com', 'A', 300, 1, now);
-    insDns.run('Google UDP', 'udp', '8.8.8.8', 53, '', 'google.com', 'A', 300, 1, now);
-    insDns.run('Google DoT', 'dot', '8.8.8.8', 853, 'dns.google', 'google.com', 'A', 300, 1, now);
-    insDns.run('Google DoH', 'doh', 'https://dns.google/dns-query', 443, '', 'google.com', 'A', 300, 1, now);
-    insDns.run('Quad9 UDP', 'udp', '9.9.9.9', 53, '', 'quad9.net', 'A', 300, 1, now);
-    insDns.run('Quad9 DoT', 'dot', '9.9.9.9', 853, 'dns.quad9.net', 'quad9.net', 'A', 300, 1, now);
-    insDns.run('Quad9 DoH', 'doh', 'https://dns.quad9.net/dns-query', 443, '', 'quad9.net', 'A', 300, 1, now);
+    for (const [name, proto, target, port, sni, domain, rtype, interval] of defaultDnsEntries) {
+      if (!existsStmt.get(proto, target)) {
+        insDns.run(name, proto, target, port, sni, domain, rtype, interval, now);
+      }
+    }
+    db.prepare("UPDATE dns_monitors SET interval_sec = 300 WHERE interval_sec = 60 AND name LIKE 'Cloudflare %'").run();
+    insertSetting.run('_migrated_dns_google_quad9_v1', 'true');
   }
 }
 
@@ -237,6 +247,7 @@ export function getAllSettings() {
   const rows = db.prepare('SELECT key, value FROM settings').all();
   const result = structuredClone(DEFAULT_SETTINGS);
   for (const row of rows) {
+    if (!(row.key in DEFAULT_SETTINGS)) continue;
     try {
       const parsed = JSON.parse(row.value);
       if (typeof result[row.key] === 'object' && result[row.key] !== null && !Array.isArray(result[row.key])) {
