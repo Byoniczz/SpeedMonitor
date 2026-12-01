@@ -62,13 +62,16 @@ export async function detectCapabilities() {
   };
 }
 
-export async function runSpeedtestEngine(settings, overrideEngine, onProgress) {
-  const engine = overrideEngine || settings.engine || 'ookla';
+export async function runSpeedtestEngine(settings, overrides = {}, onProgress) {
+  const opts = typeof overrides === 'string' ? { engine: overrides } : (overrides || {});
+  const engine = opts.engine || settings.engine || 'ookla';
   if (engine === 'ookla') {
-    return runOoklaTest({ serverId: settings.ooklaServerId }, onProgress);
+    const serverId = opts.serverId !== undefined ? opts.serverId : settings.ooklaServerId;
+    return runOoklaTest({ serverId }, onProgress);
   }
   if (engine === 'librespeed') {
-    return runLibrespeedTest({ serverId: settings.librespeedServerId }, onProgress);
+    const serverId = opts.serverId !== undefined ? opts.serverId : settings.librespeedServerId;
+    return runLibrespeedTest({ serverId }, onProgress);
   }
   if (engine === 'iperf3') {
     return runIperf3Test({ host: settings.iperf3Host, port: settings.iperf3Port }, onProgress);

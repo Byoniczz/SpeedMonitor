@@ -3,8 +3,9 @@ import { getAllSettings, insertSpeedtest, pruneOldData } from '../db.js';
 import { runSpeedtestEngine } from '../engines/index.js';
 import { broadcastEvent } from './sse.js';
 import { dispatchNotification, evaluateThresholds } from './notifier.js';
+import { createScheduleRunner } from './scheduleHelper.js';
 
-let cronJob = null;
+let runner = null;
 let pruneJob = null;
 let currentRun = null;
 
@@ -13,12 +14,10 @@ export function getRunState() {
 }
 
 export function getNextRunIso() {
-  if (!cronJob) return null;
-  const next = cronJob.nextRun();
-  return next ? next.toISOString() : null;
+  return runner ? runner.getNextRunIso() : null;
 }
 
-export async function executeSpeedtest({ trigger = 'manual', engine } = {}) {
+export async function executeSpeedtest({ trigger = 'manual', engine, serverId } = {}) {
   if (currentRun) {
     const err = new Error('A speedtest is already in progress');
     err.statusCode = 409;
@@ -43,7 +42,7 @@ export async function executeSpeedtest({ trigger = 'manual', engine } = {}) {
   broadcastEvent('speedtest:start', currentRun);
 
   try {
-    const resultData = await runSpeedtestEngine(settings, activeEngine, (progressPayload) => {
+    const resultData = await runSpeedtestEngine(settings, { engine: activeEngine, serverId }, (progressPayload) => {
       currentRun = {
         ...currentRun,
         ...progressPayload,
@@ -102,22 +101,23 @@ export async function executeSpeedtest({ trigger = 'manual', engine } = {}) {
 }
 
 export function reloadScheduler() {
-  if (cronJob) {
-    cronJob.stop();
-    cronJob = null;
+  if (runner) {
+    runner.stop();
+    runner = null;
   }
 
   const settings = getAllSettings();
-  if (settings.scheduleEnabled && settings.scheduleCron) {
-    try {
-      cronJob = new Cron(settings.scheduleCron, () => {
+  if (settings.scheduleEnabled) {
+    const cfg = settings.scheduleConfig || { mode: 'cron', cronExpr: settings.scheduleCron || '0 * * * *' };
+    runner = createScheduleRunner(
+      cfg,
+      () => {
         if (!currentRun) {
           executeSpeedtest({ trigger: 'scheduled' }).catch(() => {});
         }
-      });
-    } catch (err) {
-      console.error('[Scheduler] Invalid cron expression:', settings.scheduleCron, err.message);
-    }
+      },
+      settings.scheduleCron || '0 * * * *'
+    );
   }
 
   if (!pruneJob) {

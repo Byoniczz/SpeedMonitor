@@ -108,6 +108,15 @@ export interface NotificationSettings {
   notifyOnMonitorDown: boolean;
 }
 
+export interface ScheduleConfig {
+  mode: 'interval' | 'daily' | 'cron';
+  intervalValue: number;
+  intervalUnit: 'minutes' | 'hours';
+  times: string[];
+  days: number[];
+  cronExpr: string;
+}
+
 export interface AppSettings {
   engine: EngineId;
   ooklaServerId: string;
@@ -116,10 +125,47 @@ export interface AppSettings {
   iperf3Port: number;
   scheduleEnabled: boolean;
   scheduleCron: string;
+  scheduleConfig: ScheduleConfig;
   retentionDays: number;
   language: 'it' | 'en';
   thresholds: ThresholdSettings;
   notifications: NotificationSettings;
+}
+
+export interface TracerouteHop {
+  hop: number;
+  ip: string;
+  rtts: number[];
+  avgMs: number | null;
+  timedOut: boolean;
+  raw?: string;
+}
+
+export interface TracerouteRun {
+  id: number;
+  job_id: number;
+  host: string;
+  trigger_type: 'scheduled' | 'manual';
+  created_at: string;
+  duration_ms: number | null;
+  hop_count: number | null;
+  reached: number;
+  hops_json?: string;
+  raw_output?: string;
+  error_message?: string | null;
+}
+
+export interface TracerouteJob {
+  id: number;
+  name: string;
+  host: string;
+  max_hops: number;
+  enabled: boolean;
+  scheduleConfig: ScheduleConfig;
+  nextRun: string | null;
+  running: boolean;
+  latest: TracerouteRun | null;
+  recentRuns: TracerouteRun[];
 }
 
 export interface DashboardData {

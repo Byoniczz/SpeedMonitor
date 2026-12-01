@@ -1,19 +1,10 @@
 import { useEffect, useState } from 'react';
-import { Bell, CheckCircle2, Clock, Cpu, Save, Send, ShieldAlert } from 'lucide-react';
+import { Bell, CheckCircle2, Clock, Cpu, Save, Search, Send, ShieldAlert } from 'lucide-react';
 import { api } from '../api';
 import type { AppSettings, Capabilities, EngineId, OoklaServer } from '../types';
 import type { Lang } from '../i18n';
 import { translations } from '../i18n';
-
-const CRON_PRESETS = [
-  { label: '15m', cron: '*/15 * * * *' },
-  { label: '30m', cron: '*/30 * * * *' },
-  { label: '1h', cron: '0 * * * *' },
-  { label: '3h', cron: '0 */3 * * *' },
-  { label: '6h', cron: '0 */6 * * *' },
-  { label: '12h', cron: '0 */12 * * *' },
-  { label: '24h', cron: '0 4 * * *' },
-];
+import { ScheduleBuilder } from '../components/ScheduleBuilder';
 
 export function Settings({
   lang,
@@ -26,14 +17,25 @@ export function Settings({
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [caps, setCaps] = useState<Capabilities | null>(null);
   const [ooklaServers, setOoklaServers] = useState<OoklaServer[]>([]);
+  const [serverQuery, setServerQuery] = useState('');
+  const [serverMode, setServerMode] = useState<'auto' | 'list' | 'manual'>('auto');
   const [loadingServers, setLoadingServers] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savedFlag, setSavedFlag] = useState(false);
+  const [saveError, setSaveError] = useState('');
   const [testNotifStatus, setTestNotifStatus] = useState<string>('');
   const [logs, setLogs] = useState<Array<{ id: number; created_at: string; channel: string; event: string; status: string; error_message?: string }>>([]);
 
   useEffect(() => {
-    api.getSettings().then((r) => setSettings(r.settings)).catch(() => {});
+    api
+      .getSettings()
+      .then((r) => {
+        setSettings(r.settings);
+        if (r.settings.ooklaServerId) {
+          setServerMode('manual');
+        }
+      })
+      .catch(() => {});
     api.getCapabilities().then(setCaps).catch(() => {});
     api.getNotificationLogs().then((r) => setLogs(r.logs)).catch(() => {});
   }, []);
@@ -44,12 +46,15 @@ export function Settings({
 
   const handleSave = async () => {
     setSaving(true);
+    setSaveError('');
     try {
       const res = await api.updateSettings(settings);
       setSettings(res.settings);
       onSaved(res.settings, res.nextRun);
       setSavedFlag(true);
       setTimeout(() => setSavedFlag(false), 2500);
+    } catch (err) {
+      setSaveError((err as Error).message);
     } finally {
       setSaving(false);
     }
@@ -60,12 +65,24 @@ export function Settings({
     try {
       const res = await api.getOoklaServers();
       setOoklaServers(res.servers);
+      setServerMode('list');
     } catch (err) {
       alert((err as Error).message);
     } finally {
       setLoadingServers(false);
     }
   };
+
+  const filteredServers = ooklaServers.filter((s) => {
+    const q = serverQuery.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      String(s.id).includes(q) ||
+      s.name.toLowerCase().includes(q) ||
+      s.location.toLowerCase().includes(q) ||
+      s.country.toLowerCase().includes(q)
+    );
+  });
 
   const handleTestNotification = async () => {
     setTestNotifStatus('Sending...');
@@ -103,6 +120,12 @@ export function Settings({
           {savedFlag ? t.common.saved : t.common.save}
         </button>
       </div>
+
+      {saveError && (
+        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-300">
+          {saveError}
+        </div>
+      )}
 
       {/* Engines */}
       <section className="rounded-2xl border border-white/8 bg-slate-900/75 p-4 sm:p-5 space-y-4">
@@ -144,38 +167,107 @@ export function Settings({
         </div>
 
         {settings.engine === 'ookla' && (
-          <div className="pt-2 space-y-2">
-            <label className="block text-xs text-slate-300 font-medium">{t.settings.ooklaServer}</label>
-            <div className="flex flex-col sm:flex-row gap-2">
+          <div className="pt-2 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label className="block text-xs text-slate-300 font-medium">{t.settings.ooklaServer}</label>
+              <div className="inline-flex rounded-xl bg-slate-950 border border-white/10 p-1 gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setServerMode('auto');
+                    setSettings({ ...settings, ooklaServerId: '' });
+                  }}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-medium ${
+                    serverMode === 'auto' ? 'bg-cyan-500/20 text-cyan-300' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {t.settings.serverModeAuto}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setServerMode('list');
+                    if (ooklaServers.length === 0 && caps?.engines.ookla.installed) {
+                      handleFetchOoklaServers();
+                    }
+                  }}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-medium ${
+                    serverMode === 'list' ? 'bg-cyan-500/20 text-cyan-300' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {t.settings.serverModeList}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setServerMode('manual')}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-medium ${
+                    serverMode === 'manual' ? 'bg-cyan-500/20 text-cyan-300' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {t.settings.serverModeManual}
+                </button>
+              </div>
+            </div>
+
+            {serverMode === 'manual' && (
               <input
                 value={settings.ooklaServerId}
                 onChange={(e) => setSettings({ ...settings, ooklaServerId: e.target.value })}
-                placeholder={t.settings.autoServer}
-                className="flex-1 rounded-xl bg-slate-950 border border-white/10 px-3 py-2 text-sm text-white font-mono"
+                placeholder={t.settings.serverIdPlaceholder}
+                className="w-full rounded-xl bg-slate-950 border border-white/10 px-3 py-2 text-sm text-white font-mono"
               />
-              <button
-                type="button"
-                onClick={handleFetchOoklaServers}
-                disabled={loadingServers || !caps?.engines.ookla.installed}
-                className="px-4 py-2 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 disabled:opacity-50"
-              >
-                {loadingServers ? t.common.loading : t.settings.fetchServers}
-              </button>
-            </div>
-            {ooklaServers.length > 0 && (
-              <select
-                value={settings.ooklaServerId}
-                onChange={(e) => setSettings({ ...settings, ooklaServerId: e.target.value })}
-                className="w-full rounded-xl bg-slate-950 border border-white/10 px-3 py-2 text-xs text-slate-200"
-              >
-                <option value="">{t.settings.autoServer}</option>
-                {ooklaServers.map((s) => (
-                  <option key={s.id} value={String(s.id)}>
-                    #{s.id} — {s.name} ({s.location}, {s.country})
-                  </option>
-                ))}
-              </select>
             )}
+
+            {serverMode === 'list' && (
+              <div className="space-y-2">
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <div className="relative flex-1">
+                    <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      value={serverQuery}
+                      onChange={(e) => setServerQuery(e.target.value)}
+                      placeholder={t.settings.searchServer}
+                      className="w-full rounded-xl bg-slate-950 border border-white/10 pl-8 pr-3 py-2 text-xs text-white"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleFetchOoklaServers}
+                    disabled={loadingServers || !caps?.engines.ookla.installed}
+                    className="px-4 py-2 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 disabled:opacity-50"
+                  >
+                    {loadingServers ? t.common.loading : t.settings.fetchServers}
+                  </button>
+                </div>
+
+                {ooklaServers.length > 0 && (
+                  <select
+                    value={settings.ooklaServerId}
+                    onChange={(e) => setSettings({ ...settings, ooklaServerId: e.target.value })}
+                    className="w-full rounded-xl bg-slate-950 border border-white/10 px-3 py-2 text-xs text-slate-200"
+                  >
+                    <option value="">{t.settings.autoServer}</option>
+                    {filteredServers.map((s) => (
+                      <option key={s.id} value={String(s.id)}>
+                        #{s.id} — {s.name} ({s.location}, {s.country})
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {settings.engine === 'librespeed' && (
+          <div className="pt-2">
+            <label className="block text-xs text-slate-300 mb-1">LibreSpeed Server ID ({t.settings.serverModeAuto})</label>
+            <input
+              value={settings.librespeedServerId}
+              onChange={(e) => setSettings({ ...settings, librespeedServerId: e.target.value })}
+              placeholder={t.settings.serverIdPlaceholder}
+              className="w-full rounded-xl bg-slate-950 border border-white/10 px-3 py-2 text-sm text-white font-mono"
+            />
           </div>
         )}
 
@@ -221,46 +313,24 @@ export function Settings({
           </label>
         </div>
 
-        <div>
-          <div className="text-xs text-slate-400 mb-2">{t.settings.presetInterval}</div>
-          <div className="flex flex-wrap gap-2">
-            {CRON_PRESETS.map((p) => (
-              <button
-                key={p.cron}
-                type="button"
-                onClick={() => setSettings({ ...settings, scheduleCron: p.cron })}
-                className={`px-3 py-1.5 rounded-xl text-xs font-medium border ${
-                  settings.scheduleCron === p.cron
-                    ? 'bg-cyan-500/20 border-cyan-500/40 text-cyan-300'
-                    : 'bg-slate-950 border-white/10 text-slate-400 hover:text-white'
-                }`}
-              >
-                {p.label}
-              </button>
-            ))}
-          </div>
-        </div>
+        {settings.scheduleEnabled && (
+          <ScheduleBuilder
+            value={settings.scheduleConfig}
+            onChange={(nextCfg) => setSettings({ ...settings, scheduleConfig: nextCfg })}
+            lang={lang}
+          />
+        )}
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-          <div>
-            <label className="block text-xs text-slate-300 mb-1">{t.settings.cronExpr}</label>
-            <input
-              value={settings.scheduleCron}
-              onChange={(e) => setSettings({ ...settings, scheduleCron: e.target.value })}
-              className="w-full rounded-xl bg-slate-950 border border-white/10 px-3 py-2 text-sm text-white font-mono"
-            />
-          </div>
-          <div>
-            <label className="block text-xs text-slate-300 mb-1">{t.settings.retentionDays}</label>
-            <input
-              type="number"
-              min={7}
-              max={3650}
-              value={settings.retentionDays}
-              onChange={(e) => setSettings({ ...settings, retentionDays: Number(e.target.value) })}
-              className="w-full rounded-xl bg-slate-950 border border-white/10 px-3 py-2 text-sm text-white font-mono"
-            />
-          </div>
+        <div className="max-w-xs">
+          <label className="block text-xs text-slate-300 mb-1">{t.settings.retentionDays}</label>
+          <input
+            type="number"
+            min={7}
+            max={3650}
+            value={settings.retentionDays}
+            onChange={(e) => setSettings({ ...settings, retentionDays: Number(e.target.value) })}
+            className="w-full rounded-xl bg-slate-950 border border-white/10 px-3 py-2 text-sm text-white font-mono"
+          />
         </div>
       </section>
 

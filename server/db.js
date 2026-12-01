@@ -81,7 +81,42 @@ db.exec(`
     status TEXT NOT NULL,
     error_message TEXT
   );
+
+  CREATE TABLE IF NOT EXISTS traceroute_jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    host TEXT NOT NULL,
+    max_hops INTEGER NOT NULL DEFAULT 20,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    schedule_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS traceroute_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id INTEGER REFERENCES traceroute_jobs(id) ON DELETE CASCADE,
+    host TEXT NOT NULL,
+    trigger_type TEXT NOT NULL DEFAULT 'scheduled',
+    created_at TEXT NOT NULL,
+    duration_ms INTEGER,
+    hop_count INTEGER,
+    reached INTEGER NOT NULL DEFAULT 0,
+    hops_json TEXT,
+    raw_output TEXT,
+    error_message TEXT
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_traceroute_runs_job ON traceroute_runs(job_id, created_at DESC);
 `);
+
+export const DEFAULT_SCHEDULE_CONFIG = {
+  mode: 'interval',
+  intervalValue: 1,
+  intervalUnit: 'hours',
+  times: ['08:00', '20:00'],
+  days: [0, 1, 2, 3, 4, 5, 6],
+  cronExpr: '0 * * * *',
+};
 
 export const DEFAULT_SETTINGS = {
   engine: 'ookla',
@@ -91,6 +126,7 @@ export const DEFAULT_SETTINGS = {
   iperf3Port: 5201,
   scheduleEnabled: true,
   scheduleCron: '0 * * * *',
+  scheduleConfig: DEFAULT_SCHEDULE_CONFIG,
   retentionDays: 90,
   language: 'it',
   thresholds: {
@@ -131,6 +167,19 @@ function initDefaults() {
     );
     insertMon.run('Cloudflare DNS', '1.1.1.1', 'icmp', 443, 60, 5, 1, now);
     insertMon.run('Google DNS', '8.8.8.8', 'icmp', 443, 60, 5, 1, now);
+  }
+
+  const traceCount = db.prepare('SELECT COUNT(*) as c FROM traceroute_jobs').get().c;
+  if (traceCount === 0) {
+    const defaultTraceSchedule = {
+      ...DEFAULT_SCHEDULE_CONFIG,
+      mode: 'interval',
+      intervalValue: 6,
+      intervalUnit: 'hours',
+    };
+    db.prepare(
+      'INSERT INTO traceroute_jobs (name, host, max_hops, enabled, schedule_json, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+    ).run('Cloudflare Route', '1.1.1.1', 20, 1, JSON.stringify(defaultTraceSchedule), new Date().toISOString());
   }
 }
 
@@ -290,4 +339,5 @@ export function pruneOldData(retentionDays) {
   db.prepare('DELETE FROM speedtests WHERE created_at < ?').run(cutoff);
   db.prepare('DELETE FROM monitor_samples WHERE created_at < ?').run(cutoff);
   db.prepare('DELETE FROM notification_logs WHERE created_at < ?').run(cutoff);
+  db.prepare('DELETE FROM traceroute_runs WHERE created_at < ?').run(cutoff);
 }

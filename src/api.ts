@@ -4,7 +4,10 @@ import type {
   DashboardData,
   MonitorItem,
   OoklaServer,
+  ScheduleConfig,
   SpeedtestResult,
+  TracerouteJob,
+  TracerouteRun,
 } from './types';
 
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
@@ -49,8 +52,14 @@ export const api = {
 
   getSpeedtest: (id: number) => request<SpeedtestResult>(`/api/speedtests/${id}`),
   deleteSpeedtest: (id: number) => request<{ ok: boolean }>(`/api/speedtests/${id}`, { method: 'DELETE' }),
-  runSpeedtest: (engine?: string) =>
-    request<{ started: boolean }>('/api/speedtests/run', { method: 'POST', body: JSON.stringify(engine ? { engine } : {}) }),
+  runSpeedtest: (engine?: string, serverId?: string) =>
+    request<{ started: boolean }>('/api/speedtests/run', {
+      method: 'POST',
+      body: JSON.stringify({
+        ...(engine ? { engine } : {}),
+        ...(serverId ? { serverId } : {}),
+      }),
+    }),
 
   getCapabilities: () => request<Capabilities>('/api/engines/capabilities'),
   getOoklaServers: () => request<{ servers: OoklaServer[] }>('/api/engines/ookla/servers'),
@@ -65,8 +74,8 @@ export const api = {
 
   runPing: (body: { host: string; mode: 'icmp' | 'tcp'; port?: number; count?: number }) =>
     request<Record<string, unknown>>('/api/diagnostics/ping', { method: 'POST', body: JSON.stringify(body) }),
-  runTraceroute: (body: { host: string }) =>
-    request<{ host: string; durationMs: number; output: string }>('/api/diagnostics/traceroute', {
+  runTraceroute: (body: { host: string; maxHops?: number }) =>
+    request<{ host: string; durationMs: number; output: string; hopCount?: number; reached?: boolean }>('/api/diagnostics/traceroute', {
       method: 'POST',
       body: JSON.stringify(body),
     }),
@@ -75,6 +84,26 @@ export const api = {
       '/api/diagnostics/dns',
       { method: 'POST', body: JSON.stringify(body) }
     ),
+
+  previewSchedule: (scheduleConfig: ScheduleConfig) =>
+    request<{ valid: boolean; error?: string; nextRuns: string[] }>('/api/schedule/preview', {
+      method: 'POST',
+      body: JSON.stringify({ scheduleConfig }),
+    }),
+
+  getTraceroutes: () => request<{ jobs: TracerouteJob[] }>('/api/traceroutes'),
+  createTraceroute: (body: {
+    name: string;
+    host: string;
+    max_hops?: number;
+    enabled?: boolean;
+    scheduleConfig: ScheduleConfig;
+  }) => request<{ job: TracerouteJob }>('/api/traceroutes', { method: 'POST', body: JSON.stringify(body) }),
+  updateTraceroute: (id: number, body: Partial<TracerouteJob>) =>
+    request<{ job: TracerouteJob }>(`/api/traceroutes/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteTraceroute: (id: number) => request<{ ok: boolean }>(`/api/traceroutes/${id}`, { method: 'DELETE' }),
+  runTracerouteJob: (id: number) => request<{ run: TracerouteRun }>(`/api/traceroutes/${id}/run`, { method: 'POST' }),
+  getTracerouteRun: (runId: number) => request<{ run: TracerouteRun }>(`/api/traceroutes/runs/${runId}`),
 
   getSettings: () => request<{ settings: AppSettings; nextRun: string | null }>('/api/settings'),
   updateSettings: (partial: Partial<AppSettings>) =>

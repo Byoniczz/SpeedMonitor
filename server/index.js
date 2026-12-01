@@ -6,6 +6,7 @@ import './db.js';
 import apiRouter from './routes/api.js';
 import { reloadScheduler } from './services/scheduler.js';
 import { startMonitors } from './services/monitors.js';
+import { startTracerouteScheduler } from './services/tracerouteScheduler.js';
 
 const app = express();
 app.disable('x-powered-by');
@@ -30,6 +31,7 @@ const server = app.listen(config.port, config.host, () => {
   console.log(`[SpeedMonitor] Listening on http://${config.host}:${config.port}`);
   reloadScheduler();
   startMonitors();
+  startTracerouteScheduler();
 });
 
 const shutdown = () => {

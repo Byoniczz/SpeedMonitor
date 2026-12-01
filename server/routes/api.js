@@ -17,6 +17,12 @@ import { checkMonitorNow, isValidHost, listMonitorsWithStats, reloadMonitorTimer
 import { dispatchNotification, listNotificationLogs } from '../services/notifier.js';
 import { runDnsDiagnostic, runPingDiagnostic, runTracerouteDiagnostic } from '../services/diagnostics.js';
 import { addSseClient } from '../services/sse.js';
+import { normalizeScheduleConfig, previewScheduleNextRuns } from '../services/scheduleHelper.js';
+import {
+  executeTracerouteJob,
+  listTracerouteJobsWithRuns,
+  reloadTracerouteSchedules,
+} from '../services/tracerouteScheduler.js';
 
 const router = express.Router();
 
@@ -207,11 +213,12 @@ router.delete('/speedtests/:id', (req, res) => {
 
 router.post('/speedtests/run', async (req, res) => {
   const engine = req.body?.engine ? String(req.body.engine) : undefined;
+  const serverId = req.body?.serverId !== undefined && req.body?.serverId !== null ? String(req.body.serverId).trim() : undefined;
   if (getRunState()) {
     return res.status(409).json({ error: 'A speedtest is already running', currentRun: getRunState() });
   }
   // Fire and return immediately; live updates flow over SSE
-  executeSpeedtest({ trigger: 'manual', engine }).catch(() => {});
+  executeSpeedtest({ trigger: 'manual', engine, serverId: serverId || undefined }).catch(() => {});
   res.status(202).json({ started: true });
 });
 
@@ -338,6 +345,102 @@ router.post('/diagnostics/dns', async (req, res) => {
   }
 });
 
+// Schedule preview helper
+router.post('/schedule/preview', (req, res) => {
+  const preview = previewScheduleNextRuns(req.body?.scheduleConfig || req.body, 3);
+  res.json(preview);
+});
+
+// Scheduled Traceroutes
+router.get('/traceroutes', (_req, res) => {
+  res.json({ jobs: listTracerouteJobsWithRuns() });
+});
+
+router.post('/traceroutes', (req, res) => {
+  const { name, host, max_hops = 20, enabled = true, scheduleConfig } = req.body || {};
+  if (!name || !isValidHost(host)) {
+    return res.status(400).json({ error: 'Valid name and host are required' });
+  }
+  const safeHops = Math.max(1, Math.min(30, Number(max_hops) || 20));
+  const normalizedSched = normalizeScheduleConfig(scheduleConfig);
+  const preview = previewScheduleNextRuns(normalizedSched, 1);
+  if (!preview.valid) {
+    return res.status(400).json({ error: `Invalid schedule: ${preview.error}` });
+  }
+
+  const info = db
+    .prepare(
+      'INSERT INTO traceroute_jobs (name, host, max_hops, enabled, schedule_json, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+    )
+    .run(
+      String(name).slice(0, 80),
+      host,
+      safeHops,
+      enabled ? 1 : 0,
+      JSON.stringify(normalizedSched),
+      new Date().toISOString()
+    );
+
+  reloadTracerouteSchedules();
+  const job = db.prepare('SELECT * FROM traceroute_jobs WHERE id = ?').get(info.lastInsertRowid);
+  executeTracerouteJob(job, 'manual').catch(() => {});
+  res.status(201).json({ job });
+});
+
+router.patch('/traceroutes/:id', (req, res) => {
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM traceroute_jobs WHERE id = ?').get(id);
+  if (!existing) return res.status(404).json({ error: 'Traceroute job not found' });
+
+  const body = req.body || {};
+  const name = body.name ? String(body.name).slice(0, 80) : existing.name;
+  const host = body.host ? body.host : existing.host;
+  if (!isValidHost(host)) return res.status(400).json({ error: 'Invalid host' });
+  const max_hops = body.max_hops != null ? Math.max(1, Math.min(30, Number(body.max_hops) || 20)) : existing.max_hops;
+  const enabled = body.enabled != null ? (body.enabled ? 1 : 0) : existing.enabled;
+  const schedule_json = body.scheduleConfig
+    ? JSON.stringify(normalizeScheduleConfig(body.scheduleConfig))
+    : existing.schedule_json;
+
+  if (body.scheduleConfig) {
+    const preview = previewScheduleNextRuns(JSON.parse(schedule_json), 1);
+    if (!preview.valid) {
+      return res.status(400).json({ error: `Invalid schedule: ${preview.error}` });
+    }
+  }
+
+  db.prepare(
+    'UPDATE traceroute_jobs SET name = ?, host = ?, max_hops = ?, enabled = ?, schedule_json = ? WHERE id = ?'
+  ).run(name, host, max_hops, enabled, schedule_json, id);
+
+  reloadTracerouteSchedules();
+  const updated = db.prepare('SELECT * FROM traceroute_jobs WHERE id = ?').get(id);
+  res.json({ job: updated });
+});
+
+router.delete('/traceroutes/:id', (req, res) => {
+  const id = Number(req.params.id);
+  const changes = db.prepare('DELETE FROM traceroute_jobs WHERE id = ?').run(id).changes;
+  if (!changes) return res.status(404).json({ error: 'Traceroute job not found' });
+  reloadTracerouteSchedules();
+  res.json({ ok: true });
+});
+
+router.post('/traceroutes/:id/run', async (req, res) => {
+  const id = Number(req.params.id);
+  const job = db.prepare('SELECT * FROM traceroute_jobs WHERE id = ?').get(id);
+  if (!job) return res.status(404).json({ error: 'Traceroute job not found' });
+  const run = await executeTracerouteJob(job, 'manual');
+  res.json({ run });
+});
+
+router.get('/traceroutes/runs/:runId', (req, res) => {
+  const runId = Number(req.params.runId);
+  const run = db.prepare('SELECT * FROM traceroute_runs WHERE id = ?').get(runId);
+  if (!run) return res.status(404).json({ error: 'Traceroute run not found' });
+  res.json({ run });
+});
+
 // Settings & Notifications
 router.get('/settings', (_req, res) => {
   res.json({
@@ -347,7 +450,18 @@ router.get('/settings', (_req, res) => {
 });
 
 router.put('/settings', (req, res) => {
-  const updated = updateSettings(req.body || {});
+  const payload = { ...(req.body || {}) };
+  if (payload.scheduleConfig) {
+    payload.scheduleConfig = normalizeScheduleConfig(payload.scheduleConfig, payload.scheduleCron);
+    const preview = previewScheduleNextRuns(payload.scheduleConfig, 1);
+    if (!preview.valid) {
+      return res.status(400).json({ error: `Invalid schedule: ${preview.error}` });
+    }
+    if (payload.scheduleConfig.mode === 'cron') {
+      payload.scheduleCron = payload.scheduleConfig.cronExpr;
+    }
+  }
+  const updated = updateSettings(payload);
   reloadScheduler();
   if (req.body?.retentionDays) {
     pruneOldData(updated.retentionDays);

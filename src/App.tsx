@@ -26,6 +26,7 @@ export function App() {
 
   const [dashboard, setDashboard] = useState<DashboardData | null>(null);
   const [capabilities, setCapabilities] = useState<Capabilities | null>(null);
+  const [defaultServerId, setDefaultServerId] = useState('');
   const [liveRun, setLiveRun] = useState<RunProgress | null>(null);
   const [selectedResultId, setSelectedResultId] = useState<number | null>(null);
   const [refreshSignal, setRefreshSignal] = useState(0);
@@ -61,6 +62,7 @@ export function App() {
         if (res.settings.language === 'en' || res.settings.language === 'it') {
           setLang(res.settings.language);
         }
+        setDefaultServerId(res.settings.ooklaServerId || '');
       })
       .catch(() => {});
   }, [authChecked, authenticated, loadDashboard]);
@@ -85,13 +87,16 @@ export function App() {
       setRefreshSignal((n) => n + 1);
       loadDashboard();
     });
+    es.addEventListener('traceroute:complete', () => {
+      setRefreshSignal((n) => n + 1);
+    });
 
     return () => es.close();
   }, [authChecked, authenticated, loadDashboard]);
 
-  const handleRunTest = async (engineOverride?: string) => {
+  const handleRunTest = async (engineOverride?: string, serverIdOverride?: string) => {
     try {
-      await api.runSpeedtest(engineOverride);
+      await api.runSpeedtest(engineOverride, serverIdOverride);
     } catch (err) {
       alert((err as Error).message);
     }
@@ -166,7 +171,9 @@ export function App() {
       lang={lang}
       onToggleLang={handleToggleLang}
       isRunning={isRunning}
-      onRunTest={() => handleRunTest()}
+      onRunTest={(eng, sid) => handleRunTest(eng, sid)}
+      defaultEngine={dashboard?.activeEngine || 'ookla'}
+      defaultServerId={defaultServerId}
       nextRun={dashboard?.nextRun || null}
       authRequired={authRequired}
       onLogout={handleLogout}
@@ -197,12 +204,13 @@ export function App() {
 
       {tab === 'monitors' && <Monitors lang={lang} refreshSignal={refreshSignal} />}
 
-      {tab === 'tools' && <Tools lang={lang} />}
+      {tab === 'tools' && <Tools lang={lang} refreshSignal={refreshSignal} />}
 
       {tab === 'settings' && (
         <Settings
           lang={lang}
-          onSaved={(_s, _next) => {
+          onSaved={(s, _next) => {
+            setDefaultServerId(s.ooklaServerId || '');
             loadDashboard();
           }}
         />

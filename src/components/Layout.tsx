@@ -1,6 +1,7 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import {
   Activity,
+  ChevronDown,
   Clock,
   Gauge,
   History,
@@ -12,6 +13,7 @@ import {
 } from 'lucide-react';
 import type { Lang } from '../i18n';
 import { translations } from '../i18n';
+import type { EngineId } from '../types';
 
 export type TabId = 'dashboard' | 'history' | 'monitors' | 'tools' | 'settings';
 
@@ -21,7 +23,9 @@ interface LayoutProps {
   lang: Lang;
   onToggleLang: () => void;
   isRunning: boolean;
-  onRunTest: () => void;
+  onRunTest: (engine?: EngineId, serverId?: string) => void;
+  defaultEngine?: EngineId;
+  defaultServerId?: string;
   nextRun: string | null;
   authRequired: boolean;
   onLogout: () => void;
@@ -35,12 +39,17 @@ export function Layout({
   onToggleLang,
   isRunning,
   onRunTest,
+  defaultEngine = 'ookla',
+  defaultServerId = '',
   nextRun,
   authRequired,
   onLogout,
   children,
 }: LayoutProps) {
   const t = translations[lang];
+  const [quickMenuOpen, setQuickMenuOpen] = useState(false);
+  const [quickEngine, setQuickEngine] = useState<EngineId>(defaultEngine);
+  const [quickServerId, setQuickServerId] = useState(defaultServerId);
 
   const navItems: Array<{ id: TabId; label: string; icon: typeof LayoutDashboard }> = [
     { id: 'dashboard', label: t.nav.dashboard, icon: LayoutDashboard },
@@ -134,25 +143,95 @@ export function Layout({
             {navItems.find((n) => n.id === activeTab)?.label}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="relative flex items-center gap-2">
             <button
               onClick={onToggleLang}
               className="lg:hidden px-2.5 py-1.5 rounded-xl text-xs font-semibold bg-slate-800/90 text-slate-300 border border-white/10"
             >
               {lang.toUpperCase()}
             </button>
-            <button
-              onClick={onRunTest}
-              disabled={isRunning}
-              className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs sm:text-sm font-semibold transition-all shadow-lg ${
-                isRunning
-                  ? 'bg-slate-800 text-cyan-300 border border-cyan-500/30 cursor-not-allowed'
-                  : 'bg-gradient-to-r from-cyan-400 to-indigo-500 hover:from-cyan-300 hover:to-indigo-400 text-slate-950 shadow-cyan-500/20 active:scale-95'
-              }`}
-            >
-              <Play className={`w-3.5 h-3.5 ${isRunning ? 'animate-pulse' : 'fill-current'}`} />
-              <span>{isRunning ? t.common.running : t.common.runTest}</span>
-            </button>
+            <div className="inline-flex items-stretch rounded-xl shadow-lg shadow-cyan-500/20">
+              <button
+                onClick={() => onRunTest()}
+                disabled={isRunning}
+                className={`inline-flex items-center gap-2 px-3.5 sm:px-4 py-2 rounded-l-xl text-xs sm:text-sm font-semibold transition-all ${
+                  isRunning
+                    ? 'bg-slate-800 text-cyan-300 border border-cyan-500/30 cursor-not-allowed'
+                    : 'bg-gradient-to-r from-cyan-400 to-indigo-500 hover:from-cyan-300 hover:to-indigo-400 text-slate-950 active:scale-95'
+                }`}
+              >
+                <Play className={`w-3.5 h-3.5 ${isRunning ? 'animate-pulse' : 'fill-current'}`} />
+                <span>{isRunning ? t.common.running : t.common.runTest}</span>
+              </button>
+              <button
+                type="button"
+                disabled={isRunning}
+                onClick={() => {
+                  setQuickEngine(defaultEngine);
+                  setQuickServerId(defaultServerId);
+                  setQuickMenuOpen((v) => !v);
+                }}
+                title="Opzioni test manuale (Motore / Server ID)"
+                className={`px-2 rounded-r-xl border-l border-slate-950/20 transition-colors ${
+                  isRunning
+                    ? 'bg-slate-800 text-slate-500 cursor-not-allowed'
+                    : 'bg-indigo-500 hover:bg-indigo-400 text-slate-950'
+                }`}
+              >
+                <ChevronDown className="w-4 h-4" />
+              </button>
+            </div>
+
+            {quickMenuOpen && !isRunning && (
+              <div className="absolute right-0 top-12 z-50 w-72 rounded-2xl border border-white/15 bg-slate-900/95 backdrop-blur-xl p-4 shadow-2xl space-y-3">
+                <div className="text-xs font-semibold text-white">
+                  {lang === 'it' ? 'Avvio personalizzato (opzionale)' : 'Custom Run (optional)'}
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">{t.history.engine}</label>
+                  <select
+                    value={quickEngine}
+                    onChange={(e) => setQuickEngine(e.target.value as EngineId)}
+                    className="w-full rounded-xl bg-slate-950 border border-white/10 px-2.5 py-1.5 text-xs text-white"
+                  >
+                    <option value="ookla">Ookla CLI</option>
+                    <option value="builtin-http">HTTP Edge</option>
+                    <option value="librespeed">LibreSpeed</option>
+                    <option value="iperf3">iperf3</option>
+                  </select>
+                </div>
+                {(quickEngine === 'ookla' || quickEngine === 'librespeed') && (
+                  <div>
+                    <label className="block text-[11px] text-slate-400 mb-1">Server ID (opzionale)</label>
+                    <input
+                      value={quickServerId}
+                      onChange={(e) => setQuickServerId(e.target.value)}
+                      placeholder={t.settings.serverIdPlaceholder}
+                      className="w-full rounded-xl bg-slate-950 border border-white/10 px-2.5 py-1.5 text-xs text-white font-mono"
+                    />
+                  </div>
+                )}
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setQuickMenuOpen(false)}
+                    className="px-2.5 py-1.5 rounded-lg text-xs text-slate-400 hover:text-white"
+                  >
+                    {t.common.cancel}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setQuickMenuOpen(false);
+                      onRunTest(quickEngine, quickServerId.trim() || undefined);
+                    }}
+                    className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-cyan-400 text-slate-950 hover:bg-cyan-300"
+                  >
+                    {t.common.runTest}
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </header>
 
