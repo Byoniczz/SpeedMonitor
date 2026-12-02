@@ -1,4 +1,4 @@
-import { db, getAllSettings } from '../db.js';
+import { db } from '../db.js';
 import { dispatchNotification } from './notifier.js';
 import { broadcastEvent } from './sse.js';
 
@@ -20,7 +20,6 @@ export function evaluateLineOutage() {
   if (checkedCount === 0) return null;
   const allDown = checkedCount === enabledMonitors.length && downCount === enabledMonitors.length;
   const openOutage = db.prepare('SELECT * FROM outages WHERE ended_at IS NULL ORDER BY id DESC LIMIT 1').get();
-  const { notifications } = getAllSettings();
   const now = new Date().toISOString();
 
   if (allDown && !openOutage) {
@@ -30,13 +29,11 @@ export function evaluateLineOutage() {
     const created = db.prepare('SELECT * FROM outages WHERE id = ?').get(info.lastInsertRowid);
     broadcastEvent('outage:update', { activeOutage: created });
 
-    if (notifications?.notifyOnOutage) {
-      dispatchNotification(
-        'line_outage',
-        'WAN Outage Detected',
-        `All ${enabledMonitors.length} monitored hosts are unreachable since ${new Date(now).toLocaleTimeString()}.`
-      ).catch(() => {});
-    }
+    dispatchNotification(
+      'line_outage',
+      'WAN Outage Detected',
+      `All ${enabledMonitors.length} monitored hosts are unreachable since ${new Date(now).toLocaleTimeString()}.`
+    ).catch(() => {});
     return created;
   }
 
@@ -46,15 +43,13 @@ export function evaluateLineOutage() {
     const closed = db.prepare('SELECT * FROM outages WHERE id = ?').get(openOutage.id);
     broadcastEvent('outage:update', { activeOutage: null, lastClosed: closed });
 
-    if (notifications?.notifyOnOutage) {
-      const mins = Math.floor(durationSec / 60);
-      const secs = durationSec % 60;
-      dispatchNotification(
-        'line_recovered',
-        'WAN Line Recovered',
-        `Internet connectivity restored after ${mins > 0 ? `${mins}m ${secs}s` : `${secs}s`}.`
-      ).catch(() => {});
-    }
+    const mins = Math.floor(durationSec / 60);
+    const secs = durationSec % 60;
+    dispatchNotification(
+      'line_recovered',
+      'WAN Line Recovered',
+      `Internet connectivity restored after ${mins > 0 ? `${mins}m ${secs}s` : `${secs}s`}.`
+    ).catch(() => {});
     return closed;
   }
 
@@ -74,15 +69,12 @@ export function trackPublicIp(ip, isp = null) {
   db.prepare('INSERT INTO ip_history (ip, isp, detected_at) VALUES (?, ?, ?)').run(cleanIp, isp || null, now);
 
   if (latest && latest.ip !== cleanIp) {
-    const { notifications } = getAllSettings();
     broadcastEvent('ip:changed', { previousIp: latest.ip, newIp: cleanIp, isp, detectedAt: now });
-    if (notifications?.notifyOnIpChange) {
-      dispatchNotification(
-        'ip_changed',
-        'Public WAN IP Changed',
-        `Previous IP: ${latest.ip}\nNew IP: ${cleanIp}${isp ? `\nISP: ${isp}` : ''}`
-      ).catch(() => {});
-    }
+    dispatchNotification(
+      'ip_changed',
+      'Public WAN IP Changed',
+      `Previous IP: ${latest.ip}\nNew IP: ${cleanIp}${isp ? `\nISP: ${isp}` : ''}`
+    ).catch(() => {});
     return { changed: true, previousIp: latest.ip, ip: cleanIp };
   }
 

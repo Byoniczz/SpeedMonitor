@@ -787,11 +787,14 @@ router.delete('/benchmarks/:id', (req, res) => {
   res.json({ ok: true });
 });
 
-router.post('/notifications/test', async (_req, res) => {
+router.post('/notifications/test', async (req, res) => {
+  const channelKey = req.body?.channelKey ? String(req.body.channelKey) : undefined;
   const results = await dispatchNotification(
     'test',
     'SpeedMonitor Test Notification',
-    'Notifications are configured and working properly!'
+    'Notifications are configured and working properly!',
+    {},
+    channelKey ? { channelKey } : {}
   );
   res.json({ results });
 });

@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import net from 'node:net';
 import { performance } from 'node:perf_hooks';
-import { db, getAllSettings } from '../db.js';
+import { db } from '../db.js';
 import { broadcastEvent } from './sse.js';
 import { dispatchNotification } from './notifier.js';
 import { evaluateLineOutage } from './outageTracker.js';
@@ -221,21 +221,18 @@ export async function checkMonitorNow(monitor) {
   lastMonitorStatus.set(monitor.id, status);
 
   if (prevStatus && prevStatus !== status) {
-    const { notifications } = getAllSettings();
-    if (notifications.notifyOnMonitorDown) {
-      if (status === 'down') {
-        dispatchNotification(
-          'monitor_down',
-          `Monitor Down: ${monitor.name} (${monitor.host})`,
-          `100% packet loss detected on ${monitor.host}.`
-        );
-      } else if (prevStatus === 'down' && status === 'up') {
-        dispatchNotification(
-          'monitor_recovered',
-          `Monitor Recovered: ${monitor.name} (${monitor.host})`,
-          `Host ${monitor.host} is back up (avg ${result.avg_ms} ms, 0% loss).`
-        );
-      }
+    if (status === 'down') {
+      dispatchNotification(
+        'monitor_down',
+        `Monitor Down: ${monitor.name} (${monitor.host})`,
+        `100% packet loss detected on ${monitor.host}.`
+      ).catch(() => {});
+    } else if (prevStatus === 'down' && status === 'up') {
+      dispatchNotification(
+        'monitor_recovered',
+        `Monitor Recovered: ${monitor.name} (${monitor.host})`,
+        `Host ${monitor.host} is back up (avg ${result.avg_ms} ms, 0% loss).`
+      ).catch(() => {});
     }
   }
 

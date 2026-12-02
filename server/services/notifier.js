@@ -2,6 +2,59 @@ import nodemailer from 'nodemailer';
 import { db, getAllSettings } from '../db.js';
 import { broadcastEvent } from './sse.js';
 
+export function fnv1aHex(str) {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < str.length; i++) {
+    hash ^= str.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+export function eventToRuleKey(event) {
+  if (event === 'speedtest_threshold') return 'threshold';
+  if (event === 'speedtest_failed') return 'failure';
+  if (event === 'speedtest_success') return 'success';
+  if (
+    event === 'monitor_down' ||
+    event === 'monitor_recovered' ||
+    event === 'dns_monitor_down' ||
+    event === 'dns_monitor_recovered'
+  ) {
+    return 'monitorDown';
+  }
+  if (event === 'line_outage' || event === 'line_recovered') return 'outage';
+  if (event === 'ip_changed') return 'ipChange';
+  if (event === 'network_briefing') return 'briefing';
+  return null; // 'test' or unknown always allowed
+}
+
+export function isEventEnabledForChannel(notifications, channelKey, event, alsoAllowEventKey = null) {
+  const ruleKey = eventToRuleKey(event);
+  if (!ruleKey) return true; // 'test' always fires
+
+  const checkSingle = (rk) => {
+    const rule = notifications?.channelRules?.[channelKey];
+    if (rule && typeof rule[rk] === 'boolean') {
+      return rule[rk];
+    }
+    const globalDefaults = {
+      threshold: Boolean(notifications?.notifyOnThreshold),
+      failure: Boolean(notifications?.notifyOnFailure),
+      monitorDown: Boolean(notifications?.notifyOnMonitorDown),
+      outage: Boolean(notifications?.notifyOnOutage),
+      ipChange: Boolean(notifications?.notifyOnIpChange),
+      briefing: true,
+      success: Boolean(notifications?.notifyOnSuccess),
+    };
+    return globalDefaults[rk] ?? true;
+  };
+
+  if (checkSingle(ruleKey)) return true;
+  if (alsoAllowEventKey && checkSingle(alsoAllowEventKey)) return true;
+  return false;
+}
+
 function logNotification(channel, event, message, status, errorMessage = null) {
   try {
     db.prepare(
@@ -121,15 +174,17 @@ async function sendSmtpFromUrl(rawUrl, title, message) {
   });
 }
 
-export function buildTaskFromServiceUrl(rawLine, event, title, message, metadata) {
+export function buildTaskFromServiceUrl(rawLine, event, title, message, metadata, forcedKey = null) {
   const raw = String(rawLine || '').trim();
   if (!raw || raw.startsWith('#')) return null;
+  const key = forcedKey || `url:${fnv1aHex(raw)}`;
 
   let u;
   try {
     u = new URL(raw);
   } catch {
     return {
+      key,
       channel: 'url',
       run: async () => {
         throw new Error(`Invalid notification URL: ${raw.slice(0, 40)}`);
@@ -139,7 +194,6 @@ export function buildTaskFromServiceUrl(rawLine, event, title, message, metadata
 
   const proto = u.protocol.replace(/:$/, '').toLowerCase();
 
-  // telegram://BOT_TOKEN@telegram?chats=123,-456  (or ?channels=...)
   if (proto === 'telegram') {
     const userPart = decodeURIComponent(u.username || '');
     const passPart = decodeURIComponent(u.password || '');
@@ -157,6 +211,7 @@ export function buildTaskFromServiceUrl(rawLine, event, title, message, metadata
     const disableNotification = getQueryParamCI(u.searchParams, 'notification').toLowerCase() === 'no';
 
     return {
+      key,
       channel: 'telegram-url',
       run: async () => {
         if (!botToken) throw new Error('Telegram bot token missing in telegram:// URL');
@@ -171,19 +226,19 @@ export function buildTaskFromServiceUrl(rawLine, event, title, message, metadata
     };
   }
 
-  // smtp://user:pass@host:port/?fromaddress=...&toaddresses=...
   if (proto === 'smtp' || proto === 'smtps') {
     return {
+      key,
       channel: 'smtp',
       run: () => sendSmtpFromUrl(raw, title, message),
     };
   }
 
-  // discord://token@webhook_id
   if (proto === 'discord') {
-    const color = event.includes('fail') || event.includes('down') ? 0xef4444 : event.includes('threshold') ? 0xf59e0b : 0x06b6d4;
+    const color = event.includes('fail') || event.includes('down') || event.includes('outage') ? 0xef4444 : event.includes('threshold') ? 0xf59e0b : 0x06b6d4;
     const webhookUrl = `https://discord.com/api/webhooks/${u.hostname}/${decodeURIComponent(u.username)}`;
     return {
+      key,
       channel: 'discord-url',
       run: () =>
         postJson(webhookUrl, {
@@ -193,17 +248,16 @@ export function buildTaskFromServiceUrl(rawLine, event, title, message, metadata
     };
   }
 
-  // slack://tokenA/tokenB/tokenC
   if (proto === 'slack') {
     const parts = [u.hostname, ...u.pathname.split('/').filter(Boolean)].filter(Boolean);
     const webhookUrl = `https://hooks.slack.com/services/${parts.join('/')}`;
     return {
+      key,
       channel: 'slack-url',
       run: () => postJson(webhookUrl, { text: `*${title}*\n${message}` }),
     };
   }
 
-  // ntfy://[user:pass@]host[:port]/topic or ntfy+http://...
   if (proto === 'ntfy' || proto === 'ntfy+http') {
     const scheme = proto === 'ntfy+http' ? 'http' : 'https';
     const topic = u.pathname.replace(/^\/+/, '');
@@ -213,6 +267,7 @@ export function buildTaskFromServiceUrl(rawLine, event, title, message, metadata
       headers.Authorization = `Basic ${creds}`;
     }
     return {
+      key,
       channel: 'ntfy-url',
       run: async () => {
         if (!topic) throw new Error('ntfy topic missing in URL');
@@ -227,11 +282,11 @@ export function buildTaskFromServiceUrl(rawLine, event, title, message, metadata
     };
   }
 
-  // gotify://host[:port]/token or gotify+http://...
   if (proto === 'gotify' || proto === 'gotify+http') {
     const scheme = proto === 'gotify+http' ? 'http' : 'https';
     const token = u.pathname.replace(/^\/+/, '');
     return {
+      key,
       channel: 'gotify-url',
       run: () =>
         postJson(`${scheme}://${u.host}/message?token=${encodeURIComponent(token)}`, {
@@ -242,10 +297,10 @@ export function buildTaskFromServiceUrl(rawLine, event, title, message, metadata
     };
   }
 
-  // generic+https://... or generic+http://... or https://...
   if (proto === 'generic+https' || proto === 'generic+http' || proto === 'https' || proto === 'http') {
     const target = raw.replace(/^generic\+/i, '');
     return {
+      key,
       channel: 'webhook-url',
       run: () =>
         postJson(target, {
@@ -260,6 +315,7 @@ export function buildTaskFromServiceUrl(rawLine, event, title, message, metadata
   }
 
   return {
+    key,
     channel: proto || 'url',
     run: async () => {
       throw new Error(`Unsupported notification URL scheme: ${proto}://`);
@@ -267,24 +323,26 @@ export function buildTaskFromServiceUrl(rawLine, event, title, message, metadata
   };
 }
 
-export async function dispatchNotification(event, title, message, metadata = {}) {
+export async function dispatchNotification(event, title, message, metadata = {}, options = {}) {
   const { notifications } = getAllSettings();
   const tasks = [];
 
-  // 1. Unified Shoutrrr / Service URLs (multi-line) + dedicated smtpUrl
-  const urlLines = [
-    ...(notifications.serviceUrls ? String(notifications.serviceUrls).split(/\r?\n/) : []),
-    ...(notifications.smtpUrl ? [String(notifications.smtpUrl)] : []),
-  ];
-  for (const line of urlLines) {
-    const task = buildTaskFromServiceUrl(line, event, title, message, metadata);
+  if (notifications.serviceUrls) {
+    for (const line of String(notifications.serviceUrls).split(/\r?\n/)) {
+      const task = buildTaskFromServiceUrl(line, event, title, message, metadata);
+      if (task) tasks.push(task);
+    }
+  }
+
+  if (notifications.smtpUrl) {
+    const task = buildTaskFromServiceUrl(notifications.smtpUrl, event, title, message, metadata, 'smtpUrl');
     if (task) tasks.push(task);
   }
 
-  // 2. Individual channel fields (also accept telegram:// pasted directly into telegramBotToken)
   if (notifications.discordWebhook) {
-    const color = event.includes('fail') || event.includes('down') ? 0xef4444 : event.includes('threshold') ? 0xf59e0b : 0x06b6d4;
+    const color = event.includes('fail') || event.includes('down') || event.includes('outage') ? 0xef4444 : event.includes('threshold') ? 0xf59e0b : 0x06b6d4;
     tasks.push({
+      key: 'discord',
       channel: 'discord',
       run: () =>
         postJson(notifications.discordWebhook, {
@@ -303,6 +361,7 @@ export async function dispatchNotification(event, title, message, metadata = {})
 
   if (notifications.slackWebhook) {
     tasks.push({
+      key: 'slack',
       channel: 'slack',
       run: () =>
         postJson(notifications.slackWebhook, {
@@ -313,10 +372,11 @@ export async function dispatchNotification(event, title, message, metadata = {})
 
   if (notifications.telegramBotToken) {
     if (/^telegram:\/\//i.test(notifications.telegramBotToken.trim())) {
-      const task = buildTaskFromServiceUrl(notifications.telegramBotToken, event, title, message, metadata);
+      const task = buildTaskFromServiceUrl(notifications.telegramBotToken, event, title, message, metadata, 'telegram');
       if (task) tasks.push(task);
     } else if (notifications.telegramChatId) {
       tasks.push({
+        key: 'telegram',
         channel: 'telegram',
         run: () =>
           sendTelegramMessage(notifications.telegramBotToken, notifications.telegramChatId, `${title}\n\n${message}`),
@@ -327,6 +387,7 @@ export async function dispatchNotification(event, title, message, metadata = {})
   if (notifications.ntfyUrl && notifications.ntfyTopic) {
     const base = notifications.ntfyUrl.replace(/\/+$/, '');
     tasks.push({
+      key: 'ntfy',
       channel: 'ntfy',
       run: async () => {
         const res = await fetch(`${base}/${encodeURIComponent(notifications.ntfyTopic)}`, {
@@ -343,6 +404,7 @@ export async function dispatchNotification(event, title, message, metadata = {})
   if (notifications.gotifyUrl && notifications.gotifyToken) {
     const base = notifications.gotifyUrl.replace(/\/+$/, '');
     tasks.push({
+      key: 'gotify',
       channel: 'gotify',
       run: () =>
         postJson(`${base}/message?token=${encodeURIComponent(notifications.gotifyToken)}`, {
@@ -355,6 +417,7 @@ export async function dispatchNotification(event, title, message, metadata = {})
 
   if (notifications.customWebhook) {
     tasks.push({
+      key: 'webhook',
       channel: 'webhook',
       run: () =>
         postJson(notifications.customWebhook, {
@@ -368,15 +431,21 @@ export async function dispatchNotification(event, title, message, metadata = {})
     });
   }
 
+  const targetKey = options.channelKey ? String(options.channelKey) : null;
+  const filteredTasks = tasks.filter((t) => {
+    if (targetKey) return t.key === targetKey;
+    return isEventEnabledForChannel(notifications, t.key, event, options.alsoAllowEventKey || null);
+  });
+
   const results = [];
-  for (const t of tasks) {
+  for (const t of filteredTasks) {
     try {
       await t.run();
       logNotification(t.channel, event, `${title}: ${message}`, 'sent');
-      results.push({ channel: t.channel, ok: true });
+      results.push({ key: t.key, channel: t.channel, ok: true });
     } catch (err) {
       logNotification(t.channel, event, `${title}: ${message}`, 'failed', err.message);
-      results.push({ channel: t.channel, ok: false, error: err.message });
+      results.push({ key: t.key, channel: t.channel, ok: false, error: err.message });
     }
   }
 

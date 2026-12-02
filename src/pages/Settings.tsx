@@ -1,10 +1,72 @@
 import { useEffect, useState } from 'react';
 import { Bell, CheckCircle2, Clock, Cpu, Gauge, Home, Mail, MapPin, Save, Search, Send, ShieldAlert, Star } from 'lucide-react';
 import { api } from '../api';
-import type { AppSettings, Capabilities, EngineId, OoklaServer } from '../types';
+import type { AppSettings, Capabilities, ChannelRule, EngineId, NotificationEventKey, NotificationSettings, OoklaServer } from '../types';
 import type { Lang } from '../i18n';
 import { translations } from '../i18n';
 import { ScheduleBuilder } from '../components/ScheduleBuilder';
+
+function fnv1aHex(str: string) {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < str.length; i++) {
+    hash ^= str.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+function describeServiceUrl(raw: string): { badge: string; label: string } {
+  try {
+    const u = new URL(raw);
+    const proto = u.protocol.replace(/:$/, '').toUpperCase();
+    if (proto === 'TELEGRAM') {
+      const chats = u.searchParams.get('chats') || u.searchParams.get('channels') || (u.hostname !== 'telegram' ? u.hostname : '');
+      return { badge: 'TELEGRAM', label: chats ? `Chat: ${chats}` : 'telegram://•••' };
+    }
+    if (proto === 'SMTP' || proto === 'SMTPS') {
+      const to = u.searchParams.get('toaddresses') || u.searchParams.get('to') || '';
+      return { badge: proto, label: `${u.hostname}${u.port ? `:${u.port}` : ''}${to ? ` → ${to}` : ''}` };
+    }
+    return { badge: proto, label: `${u.hostname}${u.pathname !== '/' ? u.pathname : ''}` };
+  } catch {
+    return { badge: 'URL', label: raw.slice(0, 42) };
+  }
+}
+
+function getConfiguredChannels(n: NotificationSettings): Array<{ key: string; badge: string; label: string }> {
+  const list: Array<{ key: string; badge: string; label: string }> = [];
+  if (n.serviceUrls) {
+    for (const line of n.serviceUrls.split(/\r?\n/)) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) continue;
+      const info = describeServiceUrl(trimmed);
+      list.push({ key: `url:${fnv1aHex(trimmed)}`, ...info });
+    }
+  }
+  if (n.smtpUrl?.trim()) {
+    const info = describeServiceUrl(n.smtpUrl.trim());
+    list.push({ key: 'smtpUrl', ...info });
+  }
+  if (n.discordWebhook?.trim()) list.push({ key: 'discord', badge: 'DISCORD', label: 'Discord Webhook' });
+  if (n.slackWebhook?.trim()) list.push({ key: 'slack', badge: 'SLACK', label: 'Slack Webhook' });
+  if (n.telegramBotToken?.trim() && (/^telegram:\/\//i.test(n.telegramBotToken.trim()) || n.telegramChatId?.trim())) {
+    list.push({
+      key: 'telegram',
+      badge: 'TELEGRAM',
+      label: n.telegramChatId?.trim() ? `Chat: ${n.telegramChatId.trim()}` : 'Telegram Bot',
+    });
+  }
+  if (n.ntfyUrl?.trim() && n.ntfyTopic?.trim()) {
+    list.push({ key: 'ntfy', badge: 'NTFY', label: `${n.ntfyUrl.trim()}/${n.ntfyTopic.trim()}` });
+  }
+  if (n.gotifyUrl?.trim() && n.gotifyToken?.trim()) {
+    list.push({ key: 'gotify', badge: 'GOTIFY', label: n.gotifyUrl.trim() });
+  }
+  if (n.customWebhook?.trim()) {
+    list.push({ key: 'webhook', badge: 'WEBHOOK', label: n.customWebhook.trim() });
+  }
+  return list;
+}
 
 export function Settings({
   lang,
@@ -86,10 +148,10 @@ export function Settings({
     setSettings({ ...settings, favoriteServers: nextFavs });
   };
 
-  const handleTestNotification = async () => {
+  const handleTestNotification = async (channelKey?: string) => {
     setTestNotifStatus('Sending...');
     await api.updateSettings(settings);
-    const res = await api.testNotifications();
+    const res = await api.testNotifications(channelKey);
     if (res.results.length === 0) {
       setTestNotifStatus('No notification channel configured');
     } else {
@@ -97,6 +159,53 @@ export function Settings({
     }
     api.getNotificationLogs().then((r) => setLogs(r.logs)).catch(() => {});
   };
+
+  const eventOptions: Array<{ key: NotificationEventKey; label: string }> = [
+    { key: 'threshold', label: lang === 'it' ? 'Soglie' : 'Thresholds' },
+    { key: 'failure', label: lang === 'it' ? 'Test Fallito' : 'Test Failed' },
+    { key: 'monitorDown', label: lang === 'it' ? 'Monitor Down/Up' : 'Monitor Down/Up' },
+    { key: 'outage', label: lang === 'it' ? 'Outage WAN' : 'WAN Outage' },
+    { key: 'ipChange', label: lang === 'it' ? 'Cambio IP' : 'IP Change' },
+    { key: 'briefing', label: 'Briefing' },
+    { key: 'success', label: lang === 'it' ? 'Ogni Speedtest' : 'Every Test' },
+  ];
+
+  const getChannelEventState = (channelKey: string, eventKey: NotificationEventKey): boolean => {
+    const rule = settings.notifications.channelRules?.[channelKey];
+    if (rule && typeof rule[eventKey] === 'boolean') return Boolean(rule[eventKey]);
+    const globals: Record<NotificationEventKey, boolean> = {
+      threshold: settings.notifications.notifyOnThreshold,
+      failure: settings.notifications.notifyOnFailure,
+      monitorDown: settings.notifications.notifyOnMonitorDown,
+      outage: settings.notifications.notifyOnOutage,
+      ipChange: settings.notifications.notifyOnIpChange,
+      briefing: true,
+      success: settings.notifications.notifyOnSuccess,
+    };
+    return globals[eventKey];
+  };
+
+  const setChannelRule = (channelKey: string, updater: (prev: ChannelRule) => ChannelRule) => {
+    const existingRules = settings.notifications.channelRules || {};
+    // Initialize full snapshot on first customization so global fallback doesn't surprise user
+    const currentSnapshot: ChannelRule = {};
+    for (const ev of eventOptions) {
+      currentSnapshot[ev.key] = getChannelEventState(channelKey, ev.key);
+    }
+    const nextRule = updater({ ...currentSnapshot, ...(existingRules[channelKey] || {}) });
+    setSettings({
+      ...settings,
+      notifications: {
+        ...settings.notifications,
+        channelRules: {
+          ...existingRules,
+          [channelKey]: nextRule,
+        },
+      },
+    });
+  };
+
+  const configuredChannels = getConfiguredChannels(settings.notifications);
 
   const handleTestBriefing = async () => {
     setBriefingStatus('Sending...');
@@ -593,7 +702,7 @@ export function Settings({
           </div>
           <button
             type="button"
-            onClick={handleTestNotification}
+            onClick={() => handleTestNotification()}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 border border-white/10"
           >
             <Send className="w-3.5 h-3.5 text-cyan-400" />
@@ -746,31 +855,143 @@ export function Settings({
           />
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 text-xs text-slate-300">
-          {[
-            ['notifyOnThreshold', t.settings.notifyOnThreshold],
-            ['notifyOnFailure', t.settings.notifyOnFailure],
-            ['notifyOnMonitorDown', t.settings.notifyOnMonitor],
-            ['notifyOnOutage', lang === 'it' ? 'Avvisa su caduta linea WAN (Outage)' : 'Notify on WAN Outage'],
-            ['notifyOnIpChange', lang === 'it' ? 'Avvisa su cambio IP pubblico WAN' : 'Notify on WAN IP change'],
-            ['notifyOnSuccess', t.settings.notifyOnSuccess],
-          ].map(([key, label]) => (
-            <label key={key} className="inline-flex items-center gap-2 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={Boolean(settings.notifications[key as keyof typeof settings.notifications])}
-                onChange={(e) =>
-                  setSettings({
-                    ...settings,
-                    notifications: { ...settings.notifications, [key]: e.target.checked },
-                  })
-                }
-                className="accent-cyan-400 w-4 h-4"
-              />
-              {label}
-            </label>
-          ))}
+        {/* Per-channel event routing matrix */}
+        <div className="pt-3 border-t border-white/8 space-y-3">
+          <div>
+            <div className="text-xs font-semibold text-white">
+              {lang === 'it' ? 'Cosa notificare su ciascun canale' : 'Events per notification channel'}
+            </div>
+            <p className="text-[11px] text-slate-400 mt-0.5">
+              {lang === 'it'
+                ? 'Seleziona gli eventi specifici per ogni canale configurato sopra.'
+                : 'Select specific events to send to each configured channel.'}
+            </p>
+          </div>
+
+          {configuredChannels.length === 0 ? (
+            <div className="rounded-xl bg-slate-950/60 border border-white/5 px-3 py-3 text-xs text-slate-500">
+              {lang === 'it'
+                ? 'Inserisci almeno un canale qui sopra (es. URL telegram:// o smtp://) per configurare cosa notificare.'
+                : 'Add at least one channel above (e.g. telegram:// or smtp:// URL) to configure per-channel events.'}
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {configuredChannels.map((ch) => (
+                <div key={ch.key} className="rounded-xl bg-slate-950/70 border border-white/10 p-3 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="px-2 py-0.5 rounded-md text-[10px] font-mono font-semibold bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
+                        {ch.badge}
+                      </span>
+                      <span className="text-xs font-mono text-slate-200 truncate">{ch.label}</span>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setChannelRule(ch.key, () => ({
+                            threshold: true,
+                            failure: true,
+                            monitorDown: true,
+                            outage: true,
+                            ipChange: true,
+                            briefing: true,
+                            success: true,
+                          }))
+                        }
+                        className="px-2 py-1 rounded-lg text-[10px] bg-slate-900 hover:bg-slate-800 text-slate-300 border border-white/10"
+                      >
+                        {lang === 'it' ? 'Tutti' : 'All'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setChannelRule(ch.key, () => ({
+                            threshold: true,
+                            failure: true,
+                            monitorDown: true,
+                            outage: true,
+                            ipChange: false,
+                            briefing: false,
+                            success: false,
+                          }))
+                        }
+                        className="px-2 py-1 rounded-lg text-[10px] bg-slate-900 hover:bg-slate-800 text-slate-300 border border-white/10"
+                      >
+                        {lang === 'it' ? 'Solo Critici' : 'Critical Only'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleTestNotification(ch.key)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10px] font-semibold bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30"
+                      >
+                        <Send className="w-2.5 h-2.5" />
+                        Test
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap gap-1.5">
+                    {eventOptions.map((ev) => {
+                      const active = getChannelEventState(ch.key, ev.key);
+                      return (
+                        <button
+                          key={ev.key}
+                          type="button"
+                          onClick={() =>
+                            setChannelRule(ch.key, (prev) => ({
+                              ...prev,
+                              [ev.key]: !active,
+                            }))
+                          }
+                          className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors ${
+                            active
+                              ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-200'
+                              : 'bg-slate-900/80 border-white/8 text-slate-500 hover:text-slate-300'
+                          }`}
+                        >
+                          {active ? '✓ ' : ''}
+                          {ev.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
+
+        <details className="pt-2 text-xs text-slate-400">
+          <summary className="cursor-pointer hover:text-slate-200 text-[11px]">
+            {lang === 'it' ? 'Impostazioni predefinite globali (fallback nuovi canali)' : 'Global default fallbacks'}
+          </summary>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 text-xs text-slate-300">
+            {[
+              ['notifyOnThreshold', t.settings.notifyOnThreshold],
+              ['notifyOnFailure', t.settings.notifyOnFailure],
+              ['notifyOnMonitorDown', t.settings.notifyOnMonitor],
+              ['notifyOnOutage', lang === 'it' ? 'Avvisa su caduta linea WAN (Outage)' : 'Notify on WAN Outage'],
+              ['notifyOnIpChange', lang === 'it' ? 'Avvisa su cambio IP pubblico WAN' : 'Notify on WAN IP change'],
+              ['notifyOnSuccess', t.settings.notifyOnSuccess],
+            ].map(([key, label]) => (
+              <label key={key} className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={Boolean(settings.notifications[key as keyof typeof settings.notifications])}
+                  onChange={(e) =>
+                    setSettings({
+                      ...settings,
+                      notifications: { ...settings.notifications, [key]: e.target.checked },
+                    })
+                  }
+                  className="accent-cyan-400 w-4 h-4"
+                />
+                {label}
+              </label>
+            ))}
+          </div>
+        </details>
 
         {logs.length > 0 && (
           <div className="pt-3 border-t border-white/8">

@@ -250,6 +250,7 @@ export const DEFAULT_SETTINGS = {
     notifyOnMonitorDown: true,
     notifyOnIpChange: true,
     notifyOnOutage: true,
+    channelRules: {},
   },
 };
 

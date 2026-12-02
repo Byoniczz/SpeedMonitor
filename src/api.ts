@@ -146,9 +146,10 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify(partial),
     }),
-  testNotifications: () =>
-    request<{ results: Array<{ channel: string; ok: boolean; error?: string }> }>('/api/notifications/test', {
+  testNotifications: (channelKey?: string) =>
+    request<{ results: Array<{ key?: string; channel: string; ok: boolean; error?: string }> }>('/api/notifications/test', {
       method: 'POST',
+      body: JSON.stringify(channelKey ? { channelKey } : {}),
     }),
   getNotificationLogs: () =>
     request<{

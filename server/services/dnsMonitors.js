@@ -3,7 +3,7 @@ import dgram from 'node:dgram';
 import net from 'node:net';
 import tls from 'node:tls';
 import { performance } from 'node:perf_hooks';
-import { db, getAllSettings } from '../db.js';
+import { db } from '../db.js';
 import { broadcastEvent } from './sse.js';
 import { dispatchNotification } from './notifier.js';
 import { isValidHost } from './monitors.js';
@@ -329,21 +329,18 @@ export async function checkDnsMonitorNow(monitor) {
   lastDnsStatus.set(monitor.id, result.status);
 
   if (prevStatus && prevStatus !== result.status) {
-    const { notifications } = getAllSettings();
-    if (notifications.notifyOnMonitorDown) {
-      if (result.status === 'down') {
-        dispatchNotification(
-          'dns_monitor_down',
-          `DNS Monitor Down: ${monitor.name} (${monitor.protocol.toUpperCase()})`,
-          `${monitor.target} failed: ${result.error_message || 'Unreachable'}`
-        );
-      } else if (prevStatus === 'down' && result.status === 'up') {
-        dispatchNotification(
-          'dns_monitor_recovered',
-          `DNS Monitor Recovered: ${monitor.name} (${monitor.protocol.toUpperCase()})`,
-          `${monitor.target} is back up (${result.latency_ms} ms, ${result.rcode})`
-        );
-      }
+    if (result.status === 'down') {
+      dispatchNotification(
+        'dns_monitor_down',
+        `DNS Monitor Down: ${monitor.name} (${monitor.protocol.toUpperCase()})`,
+        `${monitor.target} failed: ${result.error_message || 'Unreachable'}`
+      ).catch(() => {});
+    } else if (prevStatus === 'down' && result.status === 'up') {
+      dispatchNotification(
+        'dns_monitor_recovered',
+        `DNS Monitor Recovered: ${monitor.name} (${monitor.protocol.toUpperCase()})`,
+        `${monitor.target} is back up (${result.latency_ms} ms, ${result.rcode})`
+      ).catch(() => {});
     }
   }
 

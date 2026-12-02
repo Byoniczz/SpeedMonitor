@@ -68,16 +68,16 @@ export async function executeSpeedtest({ trigger = 'manual', engine, serverId } 
     }
 
     const breaches = evaluateThresholds(saved, settings.thresholds);
-    const { notifications } = settings;
 
-    if (breaches.length > 0 && notifications.notifyOnThreshold) {
+    if (breaches.length > 0) {
       dispatchNotification(
         'speedtest_threshold',
         `Speedtest Threshold Alert (${saved.engine})`,
         `${breaches.join(' | ')}\nServer: ${saved.server_name || 'N/A'} (${saved.server_location || ''})`,
-        saved
+        saved,
+        { alsoAllowEventKey: 'success' }
       ).catch(() => {});
-    } else if (notifications.notifyOnSuccess) {
+    } else {
       dispatchNotification(
         'speedtest_success',
         `Speedtest Completed (${saved.engine})`,
@@ -97,14 +97,12 @@ export async function executeSpeedtest({ trigger = 'manual', engine, serverId } 
       error_message: err.message,
     });
 
-    if (settings.notifications?.notifyOnFailure) {
-      dispatchNotification(
-        'speedtest_failed',
-        `Speedtest Failed (${activeEngine})`,
-        err.message,
-        failed
-      ).catch(() => {});
-    }
+    dispatchNotification(
+      'speedtest_failed',
+      `Speedtest Failed (${activeEngine})`,
+      err.message,
+      failed
+    ).catch(() => {});
 
     currentRun = null;
     broadcastEvent('speedtest:complete', { result: failed, breaches: [], error: err.message });

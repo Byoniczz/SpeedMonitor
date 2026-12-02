@@ -98,6 +98,17 @@ export interface ThresholdSettings {
   maxPacketLoss: number;
 }
 
+export type NotificationEventKey =
+  | 'threshold'
+  | 'failure'
+  | 'monitorDown'
+  | 'outage'
+  | 'ipChange'
+  | 'briefing'
+  | 'success';
+
+export type ChannelRule = Partial<Record<NotificationEventKey, boolean>>;
+
 export interface NotificationSettings {
   serviceUrls: string;
   smtpUrl: string;
@@ -116,6 +127,7 @@ export interface NotificationSettings {
   notifyOnMonitorDown: boolean;
   notifyOnIpChange: boolean;
   notifyOnOutage: boolean;
+  channelRules?: Record<string, ChannelRule>;
 }
 
 export interface SlaSettings {
