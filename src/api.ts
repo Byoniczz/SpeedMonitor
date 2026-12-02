@@ -6,6 +6,7 @@ import type {
   DashboardData,
   DnsMonitorItem,
   FavoriteServer,
+  HeartbeatStatus,
   IpHistoryItem,
   MonitorItem,
   OoklaServer,
@@ -140,11 +141,16 @@ export const api = {
   runTracerouteJob: (id: number) => request<{ run: TracerouteRun }>(`/api/traceroutes/${id}/run`, { method: 'POST' }),
   getTracerouteRun: (runId: number) => request<{ run: TracerouteRun }>(`/api/traceroutes/runs/${runId}`),
 
-  getSettings: () => request<{ settings: AppSettings; nextRun: string | null }>('/api/settings'),
+  getSettings: () => request<{ settings: AppSettings; nextRun: string | null; heartbeatStatus?: HeartbeatStatus }>('/api/settings'),
   updateSettings: (partial: Partial<AppSettings>) =>
-    request<{ settings: AppSettings; nextRun: string | null }>('/api/settings', {
+    request<{ settings: AppSettings; nextRun: string | null; heartbeatStatus?: HeartbeatStatus }>('/api/settings', {
       method: 'PUT',
       body: JSON.stringify(partial),
+    }),
+  testHeartbeat: (url?: string) =>
+    request<{ result: HeartbeatStatus }>('/api/heartbeat/test', {
+      method: 'POST',
+      body: JSON.stringify(url ? { url } : {}),
     }),
   testNotifications: (channelKey?: string) =>
     request<{ results: Array<{ key?: string; channel: string; ok: boolean; error?: string }> }>('/api/notifications/test', {

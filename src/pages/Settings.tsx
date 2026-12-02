@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { Bell, CheckCircle2, Clock, Cpu, Gauge, Home, Mail, MapPin, Save, Search, Send, ShieldAlert, Star } from 'lucide-react';
+import { Activity, Bell, CheckCircle2, Clock, Cpu, Gauge, Home, Mail, MapPin, Save, Search, Send, ShieldAlert, Star } from 'lucide-react';
 import { api } from '../api';
-import type { AppSettings, Capabilities, ChannelRule, EngineId, NotificationEventKey, NotificationSettings, OoklaServer } from '../types';
+import type { AppSettings, Capabilities, ChannelRule, EngineId, HeartbeatStatus, NotificationEventKey, NotificationSettings, OoklaServer } from '../types';
 import type { Lang } from '../i18n';
 import { translations } from '../i18n';
 import { ScheduleBuilder } from '../components/ScheduleBuilder';
@@ -87,6 +87,8 @@ export function Settings({
   const [saveError, setSaveError] = useState('');
   const [testNotifStatus, setTestNotifStatus] = useState<string>('');
   const [briefingStatus, setBriefingStatus] = useState<string>('');
+  const [heartbeatStatus, setHeartbeatStatus] = useState<HeartbeatStatus | null>(null);
+  const [testingHb, setTestingHb] = useState(false);
   const [logs, setLogs] = useState<Array<{ id: number; created_at: string; channel: string; event: string; status: string; error_message?: string }>>([]);
 
   useEffect(() => {
@@ -94,6 +96,7 @@ export function Settings({
       .getSettings()
       .then((r) => {
         setSettings(r.settings);
+        if (r.heartbeatStatus) setHeartbeatStatus(r.heartbeatStatus);
         if (r.settings.ooklaServerId) {
           setServerMode('manual');
         }
@@ -113,6 +116,7 @@ export function Settings({
     try {
       const res = await api.updateSettings(settings);
       setSettings(res.settings);
+      if (res.heartbeatStatus) setHeartbeatStatus(res.heartbeatStatus);
       onSaved(res.settings, res.nextRun);
       setSavedFlag(true);
       setTimeout(() => setSavedFlag(false), 2500);
@@ -120,6 +124,23 @@ export function Settings({
       setSaveError((err as Error).message);
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleTestHeartbeat = async () => {
+    setTestingHb(true);
+    try {
+      const res = await api.testHeartbeat(settings.heartbeat.url);
+      setHeartbeatStatus(res.result);
+    } catch (err) {
+      setHeartbeatStatus({
+        lastSentAt: new Date().toISOString(),
+        lastOk: false,
+        lastStatusCode: null,
+        lastError: (err as Error).message,
+      });
+    } finally {
+      setTestingHb(false);
     }
   };
 
@@ -611,6 +632,107 @@ export function Settings({
           </div>
         </section>
       </div>
+
+      {/* External Heartbeat (Dead Man's Switch - Zero open ports) */}
+      <section className="rounded-2xl border border-white/8 bg-slate-900/75 p-4 sm:p-5 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Activity className="w-4 h-4 text-emerald-400" />
+            <h2 className="text-base font-semibold text-white">
+              {lang === 'it' ? 'Heartbeat Esterno (Senza Porte Aperte)' : 'External Heartbeat (Zero Open Ports)'}
+            </h2>
+          </div>
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              disabled={testingHb}
+              onClick={handleTestHeartbeat}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-white/10 disabled:opacity-50"
+            >
+              <Send className="w-3 h-3" />
+              {testingHb ? '...' : lang === 'it' ? 'Test Ping' : 'Test Ping'}
+            </button>
+            <label className="inline-flex items-center gap-2 cursor-pointer text-xs text-slate-300">
+              <input
+                type="checkbox"
+                checked={settings.heartbeat.enabled}
+                onChange={(e) =>
+                  setSettings({ ...settings, heartbeat: { ...settings.heartbeat, enabled: e.target.checked } })
+                }
+                className="accent-emerald-400 w-4 h-4"
+              />
+              {t.common.enabled}
+            </label>
+          </div>
+        </div>
+
+        <p className="text-xs text-slate-400">
+          {lang === 'it'
+            ? 'Invia un ping periodico verso Healthchecks.io, Better Stack o Uptime Kuma Push senza aprire porte sul router. Se cade la linea di casa, il servizio esterno ti avvisa subito su Telegram/Email.'
+            : 'Periodically pings Healthchecks.io, Better Stack, or Uptime Kuma Push with no router ports open. If your WAN drops, the external service alerts you immediately.'}
+        </p>
+
+        <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+          <input
+            value={settings.heartbeat.url}
+            onChange={(e) =>
+              setSettings({ ...settings, heartbeat: { ...settings.heartbeat, url: e.target.value } })
+            }
+            placeholder="https://hc-ping.com/xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+            className="sm:col-span-3 rounded-xl bg-slate-950 border border-white/10 px-3 py-2 text-xs sm:text-sm text-white font-mono"
+          />
+          <div className="flex items-center gap-2">
+            <input
+              type="number"
+              min={15}
+              max={3600}
+              value={settings.heartbeat.intervalSec}
+              onChange={(e) =>
+                setSettings({
+                  ...settings,
+                  heartbeat: { ...settings.heartbeat, intervalSec: Number(e.target.value) },
+                })
+              }
+              className="w-full rounded-xl bg-slate-950 border border-white/10 px-3 py-2 text-xs sm:text-sm text-white font-mono"
+            />
+            <span className="text-xs text-slate-400 shrink-0">sec</span>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap gap-1.5">
+            {[
+              { label: '30s', sec: 30 },
+              { label: '1m', sec: 60 },
+              { label: '2m', sec: 120 },
+              { label: '5m', sec: 300 },
+            ].map((opt) => (
+              <button
+                key={opt.sec}
+                type="button"
+                onClick={() =>
+                  setSettings({ ...settings, heartbeat: { ...settings.heartbeat, intervalSec: opt.sec } })
+                }
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border ${
+                  settings.heartbeat.intervalSec === opt.sec
+                    ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
+                    : 'bg-slate-950 border-white/10 text-slate-400 hover:text-white'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          {heartbeatStatus?.lastSentAt && (
+            <div className={`text-[11px] font-mono ${heartbeatStatus.lastOk ? 'text-emerald-300' : 'text-rose-400'}`}>
+              {heartbeatStatus.lastOk
+                ? `OK (${heartbeatStatus.lastStatusCode}) · ${new Date(heartbeatStatus.lastSentAt).toLocaleTimeString()}`
+                : `ERR: ${heartbeatStatus.lastError} · ${new Date(heartbeatStatus.lastSentAt).toLocaleTimeString()}`}
+            </div>
+          )}
+        </div>
+      </section>
 
       {/* Thresholds */}
       <section className="rounded-2xl border border-white/8 bg-slate-900/75 p-4 sm:p-5 space-y-4">

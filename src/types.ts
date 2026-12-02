@@ -142,6 +142,19 @@ export interface BriefingSettings {
   time: string;
 }
 
+export interface HeartbeatSettings {
+  enabled: boolean;
+  url: string;
+  intervalSec: number;
+}
+
+export interface HeartbeatStatus {
+  lastSentAt: string | null;
+  lastOk: boolean | null;
+  lastStatusCode: number | null;
+  lastError: string | null;
+}
+
 export interface ScheduleConfig {
   mode: 'interval' | 'daily' | 'cron';
   intervalValue: number;
@@ -173,6 +186,7 @@ export interface AppSettings {
   language: 'it' | 'en';
   sla: SlaSettings;
   briefing: BriefingSettings;
+  heartbeat: HeartbeatSettings;
   thresholds: ThresholdSettings;
   notifications: NotificationSettings;
 }

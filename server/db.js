@@ -225,6 +225,11 @@ export const DEFAULT_SETTINGS = {
     frequency: 'daily',
     time: '08:00',
   },
+  heartbeat: {
+    enabled: false,
+    url: '',
+    intervalSec: 60,
+  },
   thresholds: {
     enabled: false,
     minDownloadMbps: 100,

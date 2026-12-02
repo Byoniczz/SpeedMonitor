@@ -9,6 +9,7 @@ import { startMonitors } from './services/monitors.js';
 import { startTracerouteScheduler } from './services/tracerouteScheduler.js';
 import { startDnsMonitors } from './services/dnsMonitors.js';
 import { reloadBriefingScheduler } from './services/briefing.js';
+import { reloadHeartbeatScheduler } from './services/heartbeat.js';
 
 const app = express();
 app.disable('x-powered-by');
@@ -36,6 +37,7 @@ const server = app.listen(config.port, config.host, () => {
   startTracerouteScheduler();
   startDnsMonitors();
   reloadBriefingScheduler();
+  reloadHeartbeatScheduler();
 });
 
 const shutdown = () => {

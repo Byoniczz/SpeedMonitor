@@ -30,6 +30,7 @@ import {
 } from '../services/dnsMonitors.js';
 import { listOutagesAndIp } from '../services/outageTracker.js';
 import { reloadBriefingScheduler, sendBriefingNow } from '../services/briefing.js';
+import { getHeartbeatStatus, pingHeartbeatUrl, reloadHeartbeatScheduler } from '../services/heartbeat.js';
 import {
   deleteBenchmarkBatch,
   getBenchmarkState,
@@ -723,6 +724,7 @@ router.get('/settings', (_req, res) => {
   res.json({
     settings: getAllSettings(),
     nextRun: getNextRunIso(),
+    heartbeatStatus: getHeartbeatStatus(),
   });
 });
 
@@ -741,13 +743,24 @@ router.put('/settings', (req, res) => {
   const updated = updateSettings(payload);
   reloadScheduler();
   reloadBriefingScheduler();
+  reloadHeartbeatScheduler();
   if (req.body?.retentionDays) {
     pruneOldData(updated.retentionDays);
   }
   res.json({
     settings: updated,
     nextRun: getNextRunIso(),
+    heartbeatStatus: getHeartbeatStatus(),
   });
+});
+
+router.post('/heartbeat/test', async (req, res) => {
+  try {
+    const result = await pingHeartbeatUrl(req.body?.url);
+    res.json({ result });
+  } catch (err) {
+    res.status(400).json({ error: err.message });
+  }
 });
 
 // Outages & Public IP History
